@@ -1,0 +1,19 @@
+# Render Blueprint: builds the Dockerfile and runs a single free instance.
+# One instance matters: rate limits and token budgets are held in memory.
+services:
+  - type: web
+    name: tokengate
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /healthz
+    envVars:
+      # sync: false means the value is typed into the Render dashboard, never committed.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GATEWAY_KEYS
+        sync: false
+      - key: BACKENDS
+        sync: false
+      - key: DEMO_IP_RPM
+        value: "5"

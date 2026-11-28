@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TokenGate demo</title>
+<style>
+  :root { --bg:#fff; --fg:#1a1a1a; --muted:#666; --line:#ddd; --card:#f6f6f7; --ok:#18794e; --warn:#b25e09; --bad:#c62828; --accent:#2b59c3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111214; --fg:#ececec; --muted:#9a9a9a; --line:#2c2e33; --card:#1a1c20; --ok:#4cc38a; --warn:#f0a04b; --bad:#ef6a6a; --accent:#7aa2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { margin:0 0 4px; font-size:1.6rem; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  textarea { width:100%; min-height:90px; padding:10px; font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; resize:vertical; }
+  button { margin-top:10px; padding:10px 18px; font:inherit; font-weight:600; color:#fff; background:var(--accent); border:0; border-radius:8px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .card { margin-top:20px; padding:14px 16px; background:var(--card); border:1px solid var(--line); border-radius:8px; }
+  .card h2 { margin:0 0 8px; font-size:.8rem; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  #reply { white-space:pre-wrap; }
+  table { width:100%; border-collapse:collapse; font-size:.9rem; }
+  th, td { text-align:left; padding:4px 8px 4px 0; border-bottom:1px solid var(--line); }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  .kv { display:flex; flex-wrap:wrap; gap:6px 24px; margin-bottom:10px; }
+  .kv b { display:block; font-size:.75rem; color:var(--muted); font-weight:500; }
+  .hidden { display:none; }
+  footer { margin-top:32px; color:var(--muted); font-size:.9rem; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>TokenGate</h1>
+  <p class="sub">An OpenAI-compatible LLM gateway with ordered fallback, per-key limits and metrics.</p>
+
+  <label for="prompt" class="sub">Ask anything (max 400 output tokens):</label>
+  <textarea id="prompt" maxlength="1000">Explain what an API gateway does in two sentences.</textarea>
+  <button id="send">Send</button>
+
+  <div id="replyCard" class="card hidden"><h2>Reply</h2><div id="reply"></div></div>
+
+  <div id="gwCard" class="card hidden">
+    <h2>What the gateway did</h2>
+    <div class="kv">
+      <div><b>Served by</b><span id="backend">-</span></div>
+      <div><b>Fallback used</b><span id="fallback">-</span></div>
+      <div><b>Total time</b><span id="total">-</span></div>
+      <div><b>Tokens left today</b><span id="tokens">-</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Attempt</th><th>Backend</th><th>Outcome</th><th>Latency</th></tr></thead>
+      <tbody id="attempts"></tbody>
+    </table>
+  </div>
+
+  <div id="errCard" class="card hidden"><h2>Error</h2><div id="err" class="bad"></div></div>
+
+  <footer>
+    <p><strong>What this is.</strong> Each request goes to the first configured backend. On a timeout, connection error, HTTP 429 or 5xx it tries the next one, and the table above shows every attempt. Other 4xx errors are not retried because the request itself is at fault. This public demo uses a server-side key with a per-visitor rate limit and a daily token budget.</p>
+    <p><a href="https://github.com/ITSMEsouptik/tokengate">Source on GitHub</a> · <a href="/metrics">/metrics</a> · <a href="/healthz">/healthz</a></p>
+  </footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const show = (id, on) => $(id).classList.toggle("hidden", !on);
+
+function render(data, httpOk) {
+  const gw = data.gateway || {};
+  show("replyCard", httpOk && data.reply !== undefined);
+  $("reply").textContent = data.reply || "";
+  show("errCard", !httpOk);
+  if (!httpOk) $("err").textContent = (data.error && data.error.message) || "Request failed";
+
+  show("gwCard", !!gw.attempts);
+  if (!gw.attempts) return;
+  $("backend").textContent = gw.backend || "none";
+  $("fallback").textContent = gw.fell_back ? "yes" : "no";
+  $("fallback").className = gw.fell_back ? "warn" : "ok";
+  $("total").textContent = gw.total_ms + " ms";
+  $("tokens").textContent = gw.tokens_remaining_today;
+  const body = $("attempts");
+  body.replaceChildren();
+  gw.attempts.forEach((a, i) => {
+    const tr = document.createElement("tr");
+    [i + 1, a.backend, a.outcome, a.latency_ms + " ms"].forEach((v, col) => {
+      const td = document.createElement("td");
+      td.textContent = v;                       // textContent, never innerHTML: values come from the network
+      if (col === 2) td.className = a.outcome === "ok" ? "ok" : "bad";
+      tr.appendChild(td);
+    });
+    body.appendChild(tr);
+  });
+}
+
+$("send").addEventListener("click", async () => {
+  const prompt = $("prompt").value;
+  $("send").disabled = true;
+  $("send").textContent = "Sending...";
+  try {
+    const res = await fetch("/demo/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    });
+    render(await res.json(), res.ok);
+  } catch (e) {
+    render({ error: { message: "Could not reach the gateway" } }, false);
+  } finally {
+    $("send").disabled = false;
+    $("send").textContent = "Send";
+  }
+});
+</script>
+</body>
+</html>
