@@ -1,0 +1,74 @@
+"""One structured log line per request, written when the request is finished.
+
+A line is JSON, so log tools can filter on any field. It never holds prompt text,
+replies, API keys (only the key's policy name) or client IP addresses.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sys
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+
+Sink = Callable[[str], None]
+
+# Short and plain: the ID is echoed into our logs and response headers, so a caller
+# must not be able to inject newlines, quotes or megabytes through it.
+_SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def request_id(incoming: str | None) -> str:
+    """Reuse the caller's X-Request-ID so one call can be followed across services; else make one."""
+    if incoming and _SAFE_ID.fullmatch(incoming):
+        return incoming
+    return uuid.uuid4().hex
+
+
+def stdout_sink() -> Sink:
+    """Production sink: one line per request on stdout, where container platforms collect logs."""
+    logger = logging.getLogger("tokengate.requests")
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False  # don't print it a second time through the root logger
+    return logger.info
+
+
+@dataclass
+class RequestLog:
+    request_id: str
+    path: str
+    stream: bool = False
+    key: str | None = None  # policy name, never the key itself
+    model: str | None = None  # as requested by the client
+    status: int | None = None
+    error: str | None = None  # the error "type" we returned, e.g. "rate_limited"
+    backend: str | None = None
+    fell_back: bool = False
+    attempts: list[dict] = field(default_factory=list)
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    usage_estimated: bool = False
+    stream_outcome: str | None = None  # completed | upstream_error | timeout | cancelled
+    ttft_ms: float | None = None  # streams: request start to first token, fallbacks included
+    latency_ms: float | None = None
+    _started: float = field(default_factory=time.perf_counter, repr=False)
+    _written: bool = field(default=False, repr=False)
+
+    def elapsed_ms(self) -> float:
+        return round((time.perf_counter() - self._started) * 1000, 1)
+
+    def write(self, sink: Sink) -> None:
+        """Write the line. Safe to call more than once: only the first call writes."""
+        if self._written:
+            return
+        self._written = True
+        self.latency_ms = self.elapsed_ms()
+        fields = {k: v for k, v in asdict(self).items() if not k.startswith("_")}
+        sink(json.dumps({"event": "request", **fields}))

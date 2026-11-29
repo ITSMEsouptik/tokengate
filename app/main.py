@@ -1,8 +1,11 @@
 """TokenGate: an OpenAI-compatible LLM gateway with fallback, keys, limits and metrics."""
 from __future__ import annotations
 
+import asyncio
 import hmac
+import json
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -15,6 +18,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from . import metrics
 from .config import KeyPolicy, Settings, load_settings
 from .limits import DailyTokenBudget, SlidingWindowLimiter
+from .requestlog import RequestLog, Sink, request_id, stdout_sink
 from .router import Router, RouteResult
 from .streaming import RelaySession
 
@@ -56,6 +60,19 @@ def _gateway_headers(info: dict) -> dict:
     return headers
 
 
+def _error_type(response: Response) -> str | None:
+    """The error "type" in a JSON error body, for the request log."""
+    try:
+        return json.loads(bytes(response.body))["error"]["type"]  # body may be a memoryview
+    except (ValueError, KeyError, TypeError):
+        return None  # not JSON, or an upstream error body without a type
+
+
+def _requested_model(payload: dict) -> str | None:
+    model = payload.get("model")
+    return model[:100] if isinstance(model, str) else None
+
+
 def _positive_int(value) -> bool:
     # bool is a subclass of int in Python, so True would otherwise pass as 1.
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
@@ -86,8 +103,11 @@ def client_ip(request: Request, hops: int) -> str:
     return entries[-hops]
 
 
-def create_app(settings: Settings | None = None, client: httpx.AsyncClient | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, client: httpx.AsyncClient | None = None, log_sink: Sink | None = None
+) -> FastAPI:
     settings = settings or load_settings()
+    sink = log_sink or stdout_sink()
     key_limiter = SlidingWindowLimiter()
     ip_limiter = SlidingWindowLimiter()
     budget = DailyTokenBudget()
@@ -162,8 +182,13 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         if result.status_code == 200 and result.fell_back:
             metrics.FALLBACKS.inc()
 
-    async def serve(policy: KeyPolicy, payload: dict) -> tuple[int, dict, dict]:
+    def log_route(log: RequestLog, result: RouteResult) -> None:
+        log.backend, log.fell_back = result.backend, result.fell_back
+        log.attempts = [a.__dict__ for a in result.attempts]
+
+    async def serve(policy: KeyPolicy, payload: dict, log: RequestLog) -> tuple[int, dict, dict]:
         """Runs limits, routing and accounting. Returns (status, body, gateway_info)."""
+        log.key, log.model = policy.name, _requested_model(payload)
         refusal, payload, reserved = admit(policy, payload)
         if refusal:
             return refusal
@@ -189,11 +214,13 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             completion_t = _token_count(usage.get("completion_tokens"))
             budget.settle(policy.name, reserved, prompt_t + completion_t)
             count_tokens(policy, result.backend, prompt_t, completion_t)
+            log.prompt_tokens, log.completion_tokens = prompt_t, completion_t
         else:
             # No completion was returned, so nothing is charged.
             budget.release(policy.name, reserved)
 
         record(policy, result)
+        log_route(log, result)
         info = {
             "backend": result.backend,
             "fell_back": result.fell_back,
@@ -203,7 +230,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         }
         return result.status_code, result.body, info
 
-    async def serve_stream(policy: KeyPolicy, payload: dict) -> Response:
+    async def serve_stream(policy: KeyPolicy, payload: dict, log: RequestLog) -> Response:
+        log.key, log.model, log.stream = policy.name, _requested_model(payload), True
         refusal, payload, reserved = admit(policy, payload)
         if refusal is None and not budget.try_reserve(policy.name, reserved, policy.daily_tokens):
             refusal = budget_refusal(policy, reserved)
@@ -221,11 +249,13 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             budget.release(policy.name, reserved)  # cancelled or crashed before streaming
             raise
         record(policy, result)
+        log_route(log, result)
         if result.stream is None:
             budget.release(policy.name, reserved)  # no backend started, nothing to charge
             return JSONResponse(result.body, status_code=result.status_code)
 
         backend = result.backend
+        log.ttft_ms = log.elapsed_ms()
 
         def on_end(outcome: str, prompt_t: int, completion_t: int, estimated: bool) -> None:
             # Runs exactly once however the stream ends: swap the hold for what was used.
@@ -234,6 +264,9 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             metrics.STREAMS.labels(backend, outcome).inc()
             if estimated:
                 metrics.ESTIMATED_USAGE.labels(backend).inc()
+            log.prompt_tokens, log.completion_tokens = prompt_t, completion_t
+            log.stream_outcome, log.usage_estimated = outcome, estimated
+            log.write(sink)  # a stream's line is written here, when it ends
 
         session = RelaySession(
             result.stream, _prompt_chars(payload["messages"]), options.get("include_usage") is True, on_end
@@ -251,11 +284,38 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
     async def prom_metrics():
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
+    async def logged(
+        request: Request, handler: Callable[[Request, RequestLog], Awaitable[Response]]
+    ) -> Response:
+        """Runs one request and makes sure it gets exactly one log line, however it ends."""
+        log = RequestLog(request_id(request.headers.get("x-request-id")), request.url.path)
+        try:
+            response = await handler(request, log)
+        except asyncio.CancelledError:
+            log.status, log.error = 499, "client_closed"  # 499: nginx's code for "client went away"
+            log.write(sink)
+            raise
+        except Exception:
+            log.status, log.error = 500, "internal_error"
+            log.write(sink)
+            raise
+        response.headers["X-Request-ID"] = log.request_id
+        log.status = response.status_code
+        if response.status_code >= 400:
+            log.error = _error_type(response)
+        if not isinstance(response, _RelayResponse):
+            log.write(sink)  # a live stream writes its line when it ends (see on_end)
+        return response
+
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):
+        return await logged(request, _chat_completions)
+
+    async def _chat_completions(request: Request, log: RequestLog) -> Response:
         policy = find_policy(request.headers.get("authorization"))
         if policy is None:
             return _error(401, "unauthorized", "Missing or invalid API key")
+        log.key = policy.name
         try:
             payload = await request.json()
         except ValueError:
@@ -263,12 +323,15 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         if not isinstance(payload, dict):
             return _error(400, "invalid_request", "Body must be a JSON object")
         if payload.get("stream"):
-            return await serve_stream(policy, payload)
-        status, body, info = await serve(policy, payload)
+            return await serve_stream(policy, payload, log)
+        status, body, info = await serve(policy, payload, log)
         return JSONResponse(body, status_code=status, headers=_gateway_headers(info))
 
     @app.post("/demo/chat")
     async def demo_chat(request: Request):
+        return await logged(request, _demo_chat)
+
+    async def _demo_chat(request: Request, log: RequestLog) -> Response:
         demo_key = settings.key_for_policy(settings.demo_key_name)
         if demo_key is None:
             return _error(503, "demo_disabled", "Demo is not configured")
@@ -286,11 +349,11 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         if not prompt:
             return _error(400, "invalid_request", "Prompt is empty")
         payload = {"messages": [{"role": "user", "content": prompt}], "max_tokens": DEMO_MAX_TOKENS}
-        status, body, info = await serve(settings.keys[demo_key], payload)
+        status, body, info = await serve(settings.keys[demo_key], payload, log)
         if status != 200:
             return JSONResponse({**body, "gateway": info}, status_code=status)
         reply = (body.get("choices") or [{}])[0].get("message", {}).get("content", "")
-        return {"reply": reply, "gateway": info}
+        return JSONResponse({"reply": reply, "gateway": info})
 
     @app.get("/", response_class=HTMLResponse)
     async def index():

@@ -70,13 +70,14 @@ def make_settings(names=("a", "b"), rpm=100, daily_tokens=10_000, demo_ip_rpm=5,
 
 @pytest_asyncio.fixture
 async def make_client():
-    """Returns an async factory: make_client(behaviours, delay_s=0, **settings_kwargs) -> (client, fake)."""
+    """Returns an async factory: make_client(behaviours, delay_s=0, log_sink=None, **settings_kwargs)
+    -> (client, fake). Pass log_sink=some_list.append to collect request log lines."""
     opened = []
 
-    async def factory(behaviours, delay_s=0, **kwargs):
+    async def factory(behaviours, delay_s=0, log_sink=None, **kwargs):
         fake = SlowBackends(behaviours, delay_s) if delay_s else FakeBackends(behaviours)
         upstream = httpx.AsyncClient(transport=httpx.MockTransport(fake))
-        app = create_app(make_settings(names=tuple(behaviours), **kwargs), upstream)
+        app = create_app(make_settings(names=tuple(behaviours), **kwargs), upstream, log_sink=log_sink)
         # ASGITransport does not run lifespan, so enter it manually.
         ctx = app.router.lifespan_context(app)
         await ctx.__aenter__()

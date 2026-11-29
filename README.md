@@ -63,6 +63,18 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer sk-l
   -d '{"messages":[{"role":"user","content":"Hello"}],"stream":true}'
 ```
 
+## Request log
+
+Every request to `/v1/chat/completions` and `/demo/chat` writes one JSON line to stdout when it finishes (a stream, when it ends):
+
+```json
+{"event": "request", "request_id": "manual-1", "path": "/v1/chat/completions", "stream": false, "key": "local-test", "model": null, "status": 502, "error": "upstream_unavailable", "backend": null, "fell_back": false, "attempts": [{"backend": "dead", "outcome": "connect_error", "latency_ms": 14.5}], "prompt_tokens": 0, "completion_tokens": 0, "usage_estimated": false, "stream_outcome": null, "ttft_ms": null, "latency_ms": 14.8}
+```
+
+- `X-Request-ID`: send one (letters, digits, `.`, `_`, `-`, up to 64) to follow a call across services; otherwise the gateway makes one. Either way it comes back in the response header.
+- `ttft_ms` (streams): from the request arriving to the first token, including failed attempts.
+- Never logged: prompt text, replies, API keys (only the key's policy name), client IP addresses.
+
 ## Local model (Ollama)
 
 Install [Ollama](https://ollama.com), pull a model, and list it first so hosted backends are only used when it fails:
