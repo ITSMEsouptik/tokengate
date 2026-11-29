@@ -17,3 +17,49 @@ def test_budget_resets_on_new_day():
     assert b.remaining("k", 100) == 10
     day[0] = "2026-11-29"
     assert b.remaining("k", 100) == 100
+
+
+def test_idle_subjects_are_evicted_after_a_window():
+    now = [0.0]
+    lim = SlidingWindowLimiter(window_s=60, clock=lambda: now[0])
+    for i in range(1000):  # e.g. a burst of one-off visitor IPs
+        lim.allow(f"ip-{i}", 5)
+    assert lim.size == 1000
+    now[0] = 61
+    lim.allow("new", 5)  # the first call after a full window sweeps
+    assert lim.size == 1
+
+
+def test_active_subjects_survive_the_sweep_and_keep_their_limit():
+    now = [0.0]
+    lim = SlidingWindowLimiter(window_s=60, clock=lambda: now[0])
+    lim.allow("idle", 2)
+    now[0] = 30
+    assert lim.allow("busy", 2) and lim.allow("busy", 2)
+    now[0] = 61  # "idle" is a full window old, "busy" only 31 s
+    assert not lim.allow("busy", 2)  # still limited: its events were kept
+    assert lim.size == 1
+
+
+def test_refused_requests_do_not_create_entries():
+    lim = SlidingWindowLimiter(window_s=60, clock=lambda: 0.0)
+    assert not lim.allow("blocked", 0)
+    assert lim.size == 0
+
+
+def test_old_days_are_dropped_from_the_budget():
+    day = ["2026-11-28"]
+    b = DailyTokenBudget(today=lambda: day[0])
+    for i in range(100):
+        b.add(f"key-{i}", 10)
+    assert b.size == 100
+    day[0] = "2026-11-29"
+    b.add("key-0", 5)  # the first write of a new day drops the old one
+    assert b.size == 1
+    assert b.remaining("key-0", 100) == 95
+
+
+def test_reading_the_budget_does_not_create_entries():
+    b = DailyTokenBudget(today=lambda: "2026-11-28")
+    assert b.remaining("never-used", 100) == 100
+    assert b.size == 0
