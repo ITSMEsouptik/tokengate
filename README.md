@@ -103,16 +103,20 @@ export BACKENDS='[
 ]'
 ```
 
-## Deploy (Render)
+## Deploy
 
-`render.yaml` describes a single Docker web service. In Render, choose **New → Blueprint**, select this repository, and enter `GEMINI_API_KEY`, `GATEWAY_KEYS` and `BACKENDS` when asked. Keys stay in the dashboard, never in the repo. Run one instance only (limits are in memory), and cap spend on the provider key.
+Not deployed yet. The `Dockerfile` builds the image; the planned host is Google Cloud Run. Whatever the host:
+
+- Run exactly one instance: limits and budgets are held in memory.
+- Keep provider keys and `GATEWAY_KEYS` in the host's secret store, never in the repo, and cap spend at the provider.
+- Set `TRUSTED_PROXY_HOPS` to the number of proxies in front of the gateway, or every demo visitor shares one per-IP limit.
 
 ## Design decisions
 
 - **No splicing of replies.** Switching backends mid-stream would join two models' answers, so fallback stops at the first token.
 - **Ordered fallback, not load balancing.** The first backend is the preferred one (cheapest or fastest, e.g. a local GPU later). Others exist only for availability, so order is the simplest correct policy.
 - **No fallback on other 4xx.** A 400 or 401 means the request or credentials are wrong; retrying elsewhere wastes a call and hides the bug. Only timeouts, connection errors, 429 and 5xx indicate the *backend* is the problem.
-- **In-memory limits.** Sliding-window RPM and a daily token budget (counted from the upstream `usage` field, or estimated for incomplete streams) live in the process. This is correct only because Cloud Run runs with `--max-instances 1`. Scaling out means moving this state to Redis.
+- **In-memory limits.** Sliding-window RPM and a daily token budget (counted from the upstream `usage` field, or estimated for incomplete streams) live in the process. This is correct only with a single instance. Scaling out means moving this state to Redis.
 - **Demo key stays server-side.** The browser calls `/demo/chat`; the gateway applies the demo policy itself, so no API key ships to the client. Abuse is bounded by the per-IP limit, the per-key RPM and the daily token budget.
 - **Constant-time key comparison** (`hmac.compare_digest`) when checking the bearer key.
 

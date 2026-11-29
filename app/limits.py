@@ -1,7 +1,7 @@
 """In-memory rate limits and token budgets.
 
-Deliberately in-process: the service runs as a single Cloud Run instance
-(max-instances=1). Moving to several instances means moving this state to Redis.
+Deliberately in-process: the service must run as a single instance.
+Moving to several instances means moving this state to Redis.
 """
 from __future__ import annotations
 
