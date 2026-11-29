@@ -6,7 +6,7 @@ Moving to several instances means moving this state to Redis.
 from __future__ import annotations
 
 import time
-from collections import defaultdict, deque
+from collections import deque
 from datetime import datetime, timezone
 
 
@@ -16,17 +16,33 @@ class SlidingWindowLimiter:
     def __init__(self, window_s: float = 60.0, clock=time.monotonic):
         self.window_s = window_s
         self.clock = clock
-        self._events: dict[str, deque[float]] = defaultdict(deque)
+        self._events: dict[str, deque[float]] = {}
+        self._last_sweep = clock()
+
+    @property
+    def size(self) -> int:
+        """Subjects currently tracked (for tests and monitoring)."""
+        return len(self._events)
 
     def allow(self, subject: str, limit: int) -> bool:
         now = self.clock()
-        q = self._events[subject]
+        if now - self._last_sweep >= self.window_s:
+            self._sweep(now)
+        q = self._events.get(subject, deque())
         while q and now - q[0] >= self.window_s:
             q.popleft()
         if len(q) >= limit:
             return False
         q.append(now)
+        self._events[subject] = q  # stored only once it holds an event
         return True
+
+    def _sweep(self, now: float) -> None:
+        # Forget subjects whose newest event is a full window old: their queue
+        # would be empty on their next request anyway, so no decision changes.
+        # O(subjects), but at most once per window, so cheap per request.
+        self._events = {s: q for s, q in self._events.items() if now - q[-1] < self.window_s}
+        self._last_sweep = now
 
     def retry_after(self, subject: str) -> int:
         q = self._events.get(subject)
@@ -45,16 +61,30 @@ class DailyTokenBudget:
 
     def __init__(self, today=lambda: datetime.now(timezone.utc).date().isoformat()):
         self.today = today
-        self._used: dict[tuple[str, str], int] = defaultdict(int)
+        self._used: dict[tuple[str, str], int] = {}
+        self._day = today()
+
+    @property
+    def size(self) -> int:
+        """(subject, day) entries currently tracked (for tests and monitoring)."""
+        return len(self._used)
 
     def used(self, subject: str) -> int:
-        return self._used[(subject, self.today())]
+        return self._used.get((subject, self.today()), 0)  # reading never creates an entry
 
     def remaining(self, subject: str, limit: int) -> int:
         return max(0, limit - self.used(subject))
 
+    def _set(self, subject: str, value: int) -> None:
+        day = self.today()
+        if day != self._day:
+            # A new UTC day: nothing reads earlier days again, so drop them.
+            self._used = {k: v for k, v in self._used.items() if k[1] == day}
+            self._day = day
+        self._used[(subject, day)] = value
+
     def add(self, subject: str, tokens: int) -> None:
-        self._used[(subject, self.today())] += max(0, tokens)
+        self._set(subject, self.used(subject) + max(0, tokens))
 
     def try_reserve(self, subject: str, tokens: int, limit: int) -> bool:
         # Check and hold with no await in between: on one event loop nothing else
@@ -65,10 +95,9 @@ class DailyTokenBudget:
         return True
 
     def release(self, subject: str, reserved: int) -> None:
-        key = (subject, self.today())
         # Clamp at 0: a hold taken before midnight and released after it would
         # otherwise push the new day below zero and grant extra tokens.
-        self._used[key] = max(0, self._used[key] - reserved)
+        self._set(subject, max(0, self.used(subject) - reserved))
 
     def settle(self, subject: str, reserved: int, actual: int) -> None:
         """Swap the reservation for the real usage reported by the backend."""
