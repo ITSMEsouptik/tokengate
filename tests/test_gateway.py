@@ -95,10 +95,12 @@ async def test_rpm_limit_returns_429_with_retry_after(make_client):
 
 
 async def test_exhausted_daily_budget_returns_429(make_client):
-    # each fake reply uses 8 tokens; budget of 8 is spent after one call
+    # each fake reply uses 8 tokens; budget of 8 is spent after one call.
+    # max_tokens=2 so the up-front reservation (2 prompt + 2 cap = 4) fits in 8.
     client, fake = await make_client({"a": 200}, daily_tokens=8)
-    assert (await post(client)).status_code == 200
-    r = await post(client)
+    body = {**BODY, "max_tokens": 2}
+    assert (await post(client, body)).status_code == 200
+    r = await post(client, body)
     assert r.status_code == 429
     assert r.json()["error"]["type"] == "budget_exhausted"
     assert fake.calls == ["a.test"]  # no upstream call once the budget is gone
@@ -113,7 +115,8 @@ async def test_demo_empty_prompt_is_400(make_client):
 
 
 async def test_demo_per_ip_limit(make_client):
-    client, _ = await make_client({"a": 200}, demo_ip_rpm=2)
+    # one trusted proxy in front, so the X-Forwarded-For entry it adds is believed
+    client, _ = await make_client({"a": 200}, demo_ip_rpm=2, trusted_proxy_hops=1)
     ip1 = {"X-Forwarded-For": "1.1.1.1"}
     for _ in range(2):
         assert (await client.post("/demo/chat", json={"prompt": "hi"}, headers=ip1)).status_code == 200

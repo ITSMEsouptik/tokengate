@@ -20,6 +20,7 @@ from .streaming import RelaySession
 
 STATIC = Path(__file__).parent / "static"
 DEMO_MAX_TOKENS = 400
+CAP_FIELDS = ("max_tokens", "max_completion_tokens")
 
 
 def _error(status: int, type_: str, message: str, headers: dict | None = None) -> JSONResponse:
@@ -55,6 +56,36 @@ def _gateway_headers(info: dict) -> dict:
     return headers
 
 
+def _positive_int(value) -> bool:
+    # bool is a subclass of int in Python, so True would otherwise pass as 1.
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _token_count(value) -> int:
+    """A usage number from the upstream. It is untrusted, so anything odd counts as 0."""
+    return value if _positive_int(value) else 0
+
+
+def client_ip(request: Request, hops: int) -> str:
+    """The visitor's IP, believing X-Forwarded-For only as far as our own `hops` proxies."""
+    peer = request.client.host if request.client else "?"
+    if hops <= 0:
+        # No proxy of ours in front: anyone can write X-Forwarded-For, so ignore it.
+        return peer
+    # Each proxy appends the address it received the request from, so only the last
+    # `hops` entries were written by proxies we trust; anything left of them is
+    # client-controlled. Repeated headers form one comma-separated list.
+    raw = ",".join(request.headers.getlist("x-forwarded-for"))
+    entries = [e.strip() for e in raw.split(",") if e.strip()]
+    if len(entries) < hops:
+        # Fewer entries than proxies: the request skipped part of the chain (or the
+        # setting is wrong), so even the leftmost entry may be forged. The peer cannot
+        # be forged; worst case these requests share one bucket and are limited too
+        # much, which beats letting a client choose its own rate-limit key.
+        return peer
+    return entries[-hops]
+
+
 def create_app(settings: Settings | None = None, client: httpx.AsyncClient | None = None) -> FastAPI:
     settings = settings or load_settings()
     key_limiter = SlidingWindowLimiter()
@@ -83,24 +114,45 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
                 return policy
         return None
 
-    def admit(policy: KeyPolicy, payload: dict) -> tuple[int, dict, dict] | None:
-        """Validation and limits. Returns a refusal, or None to let the request through."""
+    def admit(policy: KeyPolicy, payload: dict) -> tuple[tuple[int, dict, dict] | None, dict, int]:
+        """Validation, completion cap and RPM.
+
+        Returns (refusal or None, the payload to send upstream, the request's worst-case
+        token cost). The caller holds that worst case against the budget.
+        """
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
-            return 400, {"error": {"type": "invalid_request", "message": "'messages' must be a non-empty list"}}, {}
-        if _prompt_chars(messages) > settings.max_prompt_chars:
-            return 400, {"error": {"type": "invalid_request", "message": "Prompt too long"}}, {}
+            return (400, {"error": {"type": "invalid_request", "message": "'messages' must be a non-empty list"}}, {}), payload, 0
+        prompt_chars = _prompt_chars(messages)
+        if prompt_chars > settings.max_prompt_chars:
+            return (400, {"error": {"type": "invalid_request", "message": "Prompt too long"}}, {}), payload, 0
+        # Some OpenAI-style clients send null for "not set": drop it so the default applies.
+        payload = {k: v for k, v in payload.items() if not (k in CAP_FIELDS and v is None)}
+        for name in CAP_FIELDS:
+            if name in payload and not _positive_int(payload[name]):
+                message = f"'{name}' must be a positive integer"
+                return (400, {"error": {"type": "invalid_request", "message": message}}, {}), payload, 0
+        caps = [payload[name] for name in CAP_FIELDS if name in payload]
+        if not caps:
+            # Always send a cap upstream: without one the worst case is unbounded
+            # and the budget reservation would mean nothing.
+            payload = {**payload, "max_tokens": settings.default_max_tokens}
+            caps = [settings.default_max_tokens]
 
         if not key_limiter.allow(policy.name, policy.rpm):
-            return 429, {"error": {"type": "rate_limited", "message": "Requests per minute exceeded"}}, {
+            refusal = 429, {"error": {"type": "rate_limited", "message": "Requests per minute exceeded"}}, {
                 "retry_after": key_limiter.retry_after(policy.name)
             }
-        if budget.remaining(policy.name, policy.daily_tokens) <= 0:
-            return 429, {"error": {"type": "budget_exhausted", "message": "Daily token budget used up"}}, {}
-        return None
+            return refusal, payload, 0
+        # Worst case: ~4 chars per prompt token (rounded up) plus the largest completion cap.
+        return None, payload, (prompt_chars + 3) // 4 + max(caps)
 
-    def charge(policy: KeyPolicy, backend: str, prompt_t: int, completion_t: int) -> None:
-        budget.add(policy.name, prompt_t + completion_t)
+    def budget_refusal(policy: KeyPolicy, reserved: int) -> tuple[int, dict, dict]:
+        left = budget.remaining(policy.name, policy.daily_tokens)
+        message = f"Daily token budget too low: {left} tokens left, this request may use up to {reserved}"
+        return 429, {"error": {"type": "budget_exhausted", "message": message}}, {}
+
+    def count_tokens(policy: KeyPolicy, backend: str, prompt_t: int, completion_t: int) -> None:
         metrics.TOKENS.labels(policy.name, backend, "prompt").inc(prompt_t)
         metrics.TOKENS.labels(policy.name, backend, "completion").inc(completion_t)
 
@@ -111,19 +163,34 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
 
     async def serve(policy: KeyPolicy, payload: dict) -> tuple[int, dict, dict]:
         """Runs limits, routing and accounting. Returns (status, body, gateway_info)."""
-        refusal = admit(policy, payload)
+        refusal, payload, reserved = admit(policy, payload)
         if refusal:
             return refusal
+        # Hold the worst case before calling the backend, with no await in between,
+        # so concurrent requests cannot all pass a check only one of them fits.
+        if not budget.try_reserve(policy.name, reserved, policy.daily_tokens):
+            return budget_refusal(policy, reserved)
 
         started = time.perf_counter()
-        result = await state["router"].chat(payload)
+        try:
+            result = await state["router"].chat(payload)
+        except BaseException:
+            # BaseException also covers CancelledError (client went away):
+            # a hold that is never released would shrink the budget for the day.
+            budget.release(policy.name, reserved)
+            raise
         total_ms = round((time.perf_counter() - started) * 1000, 1)
 
         if result.status_code == 200:
-            usage = result.body.get("usage") or {}
-            prompt_t = int(usage.get("prompt_tokens", 0) or 0)
-            completion_t = int(usage.get("completion_tokens", 0) or 0)
-            charge(policy, result.backend, prompt_t, completion_t)
+            usage = result.body.get("usage")
+            usage = usage if isinstance(usage, dict) else {}
+            prompt_t = _token_count(usage.get("prompt_tokens"))
+            completion_t = _token_count(usage.get("completion_tokens"))
+            budget.settle(policy.name, reserved, prompt_t + completion_t)
+            count_tokens(policy, result.backend, prompt_t, completion_t)
+        else:
+            # No completion was returned, so nothing is charged.
+            budget.release(policy.name, reserved)
 
         record(policy, result)
         info = {
@@ -136,7 +203,11 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         return result.status_code, result.body, info
 
     async def serve_stream(policy: KeyPolicy, payload: dict) -> Response:
-        refusal = admit(policy, payload)
+        refusal, payload, _ = admit(policy, payload)
+        if refusal is None and budget.remaining(policy.name, policy.daily_tokens) <= 0:
+            # Streams still check, then charge at the end; moving them onto the
+            # reservation is the next commit.
+            refusal = 429, {"error": {"type": "budget_exhausted", "message": "Daily token budget used up"}}, {}
         if refusal:
             status, body, info = refusal
             return JSONResponse(body, status_code=status, headers=_gateway_headers(info))
@@ -153,7 +224,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         backend = result.backend
 
         def on_end(outcome: str, prompt_t: int, completion_t: int, estimated: bool) -> None:
-            charge(policy, backend, prompt_t, completion_t)
+            budget.add(policy.name, prompt_t + completion_t)
+            count_tokens(policy, backend, prompt_t, completion_t)
             metrics.STREAMS.labels(backend, outcome).inc()
             if estimated:
                 metrics.ESTIMATED_USAGE.labels(backend).inc()
@@ -183,6 +255,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             payload = await request.json()
         except ValueError:
             return _error(400, "invalid_request", "Body must be JSON")
+        if not isinstance(payload, dict):
+            return _error(400, "invalid_request", "Body must be a JSON object")
         if payload.get("stream"):
             return await serve_stream(policy, payload)
         status, body, info = await serve(policy, payload)
@@ -193,14 +267,15 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         demo_key = settings.key_for_policy(settings.demo_key_name)
         if demo_key is None:
             return _error(503, "demo_disabled", "Demo is not configured")
-        # Cloud Run sets X-Forwarded-For; the first entry is the client.
-        ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0].strip()
+        ip = client_ip(request, settings.trusted_proxy_hops)
         if not ip_limiter.allow(ip, settings.demo_ip_rpm):
             return _error(429, "rate_limited", "Slow down: demo is limited per visitor", {"Retry-After": str(ip_limiter.retry_after(ip))})
         try:
             data = await request.json()
         except ValueError:
             return _error(400, "invalid_request", "Body must be JSON")
+        if not isinstance(data, dict):
+            return _error(400, "invalid_request", "Body must be a JSON object")
         prompt = str(data.get("prompt", "")).strip()
         if not prompt:
             return _error(400, "invalid_request", "Prompt is empty")
