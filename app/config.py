@@ -9,6 +9,11 @@ GATEWAY_KEYS: JSON object mapping API key -> policy:
   {"sk-demo-123": {"name": "demo", "rpm": 10, "daily_tokens": 20000}}
 
 DEMO_KEY_NAME: name of the policy the public demo page uses (default "demo").
+
+TRUSTED_PROXY_HOPS: number of reverse proxies we run in front of the app (default 0).
+  Decides how much of X-Forwarded-For to believe; see client_ip() in main.py.
+
+DEFAULT_MAX_TOKENS: completion cap sent upstream when the client sends none (default 1024).
 """
 from __future__ import annotations
 
@@ -40,6 +45,8 @@ class Settings:
     demo_key_name: str = "demo"
     demo_ip_rpm: int = 5
     max_prompt_chars: int = 4_000
+    trusted_proxy_hops: int = 0
+    default_max_tokens: int = 1_024
     extra: dict = field(default_factory=dict)
 
     def key_for_policy(self, policy_name: str) -> str | None:
@@ -94,4 +101,6 @@ def load_settings() -> Settings:
         demo_key_name=os.environ.get("DEMO_KEY_NAME", "demo"),
         demo_ip_rpm=int(os.environ.get("DEMO_IP_RPM", "5")),
         max_prompt_chars=int(os.environ.get("MAX_PROMPT_CHARS", "4000")),
+        trusted_proxy_hops=int(os.environ.get("TRUSTED_PROXY_HOPS", "0")),
+        default_max_tokens=int(os.environ.get("DEFAULT_MAX_TOKENS", "1024")),
     )

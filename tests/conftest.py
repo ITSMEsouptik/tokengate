@@ -1,4 +1,5 @@
 """Shared helpers: fake backends via httpx.MockTransport, and an app factory."""
+import asyncio
 import json
 
 import httpx
@@ -20,7 +21,8 @@ def ok_body(content="hi", prompt=3, completion=5):
 
 
 class FakeBackends:
-    """Maps a backend hostname to a behaviour: a status code, or an exception to raise."""
+    """Maps a backend hostname to a behaviour: a status code, an exception to raise,
+    or a ready-made httpx.Response to return as is."""
 
     def __init__(self, behaviours: dict):
         self.behaviours = behaviours
@@ -34,24 +36,40 @@ class FakeBackends:
         behaviour = self.behaviours[host.removesuffix('.test')]
         if isinstance(behaviour, Exception):
             raise behaviour
+        if isinstance(behaviour, httpx.Response):
+            return behaviour
         if behaviour == 200:
             return httpx.Response(200, json=ok_body(f"from {host}"))
         return httpx.Response(behaviour, json={"error": {"message": f"upstream {behaviour}"}})
 
 
-def make_settings(names=("a", "b"), rpm=100, daily_tokens=10_000, demo_ip_rpm=5):
+class SlowBackends(FakeBackends):
+    """Like FakeBackends, but every call takes `delay_s`, so concurrent requests overlap."""
+
+    def __init__(self, behaviours: dict, delay_s: float):
+        super().__init__(behaviours)
+        self.delay_s = delay_s
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(self.delay_s)
+        return super().__call__(request)
+
+
+def make_settings(names=("a", "b"), rpm=100, daily_tokens=10_000, demo_ip_rpm=5,
+                  trusted_proxy_hops=0, default_max_tokens=1024):
     backends = [BackendConfig(n, f"http://{n}.test/v1", f"model-{n}", None, 5) for n in names]
     keys = {KEY: KeyPolicy("demo", rpm=rpm, daily_tokens=daily_tokens)}
-    return Settings(backends=backends, keys=keys, demo_ip_rpm=demo_ip_rpm)
+    return Settings(backends=backends, keys=keys, demo_ip_rpm=demo_ip_rpm,
+                    trusted_proxy_hops=trusted_proxy_hops, default_max_tokens=default_max_tokens)
 
 
 @pytest_asyncio.fixture
 async def make_client():
-    """Returns an async factory: make_client(behaviours, **settings_kwargs) -> (client, fake)."""
+    """Returns an async factory: make_client(behaviours, delay_s=0, **settings_kwargs) -> (client, fake)."""
     opened = []
 
-    async def factory(behaviours, **kwargs):
-        fake = FakeBackends(behaviours)
+    async def factory(behaviours, delay_s=0, **kwargs):
+        fake = SlowBackends(behaviours, delay_s) if delay_s else FakeBackends(behaviours)
         upstream = httpx.AsyncClient(transport=httpx.MockTransport(fake))
         app = create_app(make_settings(names=tuple(behaviours), **kwargs), upstream)
         # ASGITransport does not run lifespan, so enter it manually.

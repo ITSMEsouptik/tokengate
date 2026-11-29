@@ -2,6 +2,7 @@
 
 Fallback policy:
   - connection error, timeout, HTTP 429 or 5xx  -> try the next backend
+  - 2xx whose body is not a JSON object        -> try the next backend ("bad_response")
   - any other 4xx (bad request, auth)          -> stop; the request itself is wrong
 """
 from __future__ import annotations
@@ -18,7 +19,7 @@ from . import metrics
 @dataclass
 class Attempt:
     backend: str
-    outcome: str  # "ok" | "timeout" | "connect_error" | "http_<code>"
+    outcome: str  # "ok" | "timeout" | "connect_error" | "bad_response" | "http_<code>"
     latency_ms: float
 
 
@@ -36,6 +37,15 @@ class RouteResult:
 
 def _retryable(status: int) -> bool:
     return status == 429 or status >= 500
+
+
+def _json_object(resp: httpx.Response) -> dict | None:
+    """The response body if it is a JSON object, else None."""
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 class Router:
@@ -68,12 +78,17 @@ class Router:
             else:
                 status = resp.status_code
                 outcome = "ok" if status < 400 else f"http_{status}"
+                if outcome == "ok":
+                    data = _json_object(resp)
+                    if data is None:
+                        # A success we cannot read is the backend's fault, not the
+                        # caller's, so treat it like a 5xx and try the next backend.
+                        outcome, status = "bad_response", 502
             latency_ms = (time.perf_counter() - started) * 1000
             attempts.append(Attempt(backend.name, outcome, round(latency_ms, 1)))
             metrics.observe_attempt(backend.name, outcome, latency_ms)
 
             if outcome == "ok":
-                data = resp.json()
                 return RouteResult(200, data, backend.name, attempts)
 
             if outcome.startswith("http_") and not _retryable(status):

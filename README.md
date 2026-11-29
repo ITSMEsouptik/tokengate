@@ -38,6 +38,8 @@ flowchart LR
 | `DEMO_KEY_NAME` | Policy name the demo page uses (default `demo`) |
 | `DEMO_IP_RPM` | Demo requests per minute per visitor IP (default 5) |
 | `MAX_PROMPT_CHARS` | Max total prompt characters (default 4000) |
+| `TRUSTED_PROXY_HOPS` | Reverse proxies you run in front of the app (default 0). With 0, `X-Forwarded-For` is ignored and the socket peer is the visitor; with N, the Nth entry from the right is. Set it to match your platform, or all demo visitors share one per-IP limit. |
+| `DEFAULT_MAX_TOKENS` | Completion cap sent upstream when the client sends none (default 1024). The demo always uses 400. |
 
 The service refuses to start if `BACKENDS` or `GATEWAY_KEYS` is missing.
 
@@ -82,9 +84,20 @@ export BACKENDS='[
 
 - No streaming yet.
 - Single instance only (in-memory limits, lost on restart).
-- The daily budget is checked before a call and charged after it, so one request can overshoot the budget slightly.
+- The daily budget reserves an *estimate* of the prompt (4 chars per token), so real usage can overshoot it slightly when the upstream counts more prompt tokens than estimated.
 - Local GPU backend is not part of the public demo.
 - An upstream 401 (bad provider key) is passed back to the caller as 401, which can look like a gateway auth failure.
+
+## Hardening in v0.1.1
+
+| Defect | Cause | Fix |
+|---|---|---|
+| Demo per-IP limit bypassed by sending any `X-Forwarded-For` | The leftmost header entry was used, and the client writes that one | `client_ip()` ignores the header unless `TRUSTED_PROXY_HOPS` is set, then takes the entry added by our own outermost proxy; falls back to the socket peer if the header is too short |
+| Concurrent requests overspend the daily token budget | The budget was checked before the upstream call and charged after it, so every request in flight passed the check | Reserve the worst case (prompt estimate + completion cap) before the call, settle to real usage on success, release on failure. A completion cap is now always sent upstream |
+| Upstream 200 with a non-JSON or non-object body gave a 500 | `resp.json()` ran outside any error handling | Recorded as attempt outcome `bad_response`; the next backend is tried, 502 if none is left |
+| JSON body that is not an object (array, string, null) gave a 500 | `.get()` was called on whatever JSON arrived | 400 `invalid_request` on both endpoints |
+
+Also: `max_tokens` / `max_completion_tokens` must be positive integers (else 400), and upstream `usage` numbers are untrusted: anything that is not a non-negative integer counts as 0.
 
 ## Roadmap
 
