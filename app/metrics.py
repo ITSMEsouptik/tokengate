@@ -26,9 +26,25 @@ TOKENS = Counter(
     "Tokens used, from upstream usage fields",
     ["key", "backend", "kind"],
 )
+FIRST_TOKEN = Histogram(
+    "tokengate_first_token_seconds",
+    "Streaming: time from calling a backend to its first token",
+    ["backend"],
+    buckets=(0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64),
+)
+STREAMS = Counter(
+    "tokengate_streams_total",
+    "Streams that reached the client, by how they ended",
+    ["backend", "outcome"],  # completed | upstream_error | timeout | cancelled
+)
+ESTIMATED_USAGE = Counter(
+    "tokengate_estimated_usage_total",
+    "Streams charged from an estimate because the backend sent no usage",
+    ["backend"],
+)
 
 
-def observe_attempt(backend: str, outcome: str, latency_ms: float) -> None:
+def observe_attempt(backend: str, outcome: str, latency_ms: float | None) -> None:
     ATTEMPTS.labels(backend=backend, outcome=outcome).inc()
-    if outcome == "ok":
+    if outcome == "ok" and latency_ms is not None:
         LATENCY.labels(backend=backend).observe(latency_ms / 1000)

@@ -77,12 +77,6 @@ async def test_missing_or_wrong_key_is_401(make_client, headers):
     assert fake.calls == []
 
 
-async def test_stream_true_is_rejected(make_client):
-    client, _ = await make_client({"a": 200})
-    r = await post(client, {**BODY, "stream": True})
-    assert r.status_code == 400
-
-
 async def test_empty_messages_is_400(make_client):
     client, _ = await make_client({"a": 200})
     assert (await post(client, {"messages": []})).status_code == 400

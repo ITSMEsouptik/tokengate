@@ -20,7 +20,7 @@ def ok_body(content="hi", prompt=3, completion=5):
 
 
 class FakeBackends:
-    """Maps a backend hostname to a behaviour: a status code, or an exception to raise."""
+    """Maps a backend hostname to a behaviour: a status code, an exception, or a handler function."""
 
     def __init__(self, behaviours: dict):
         self.behaviours = behaviours
@@ -34,13 +34,19 @@ class FakeBackends:
         behaviour = self.behaviours[host.removesuffix('.test')]
         if isinstance(behaviour, Exception):
             raise behaviour
+        if callable(behaviour):
+            return behaviour(request)
         if behaviour == 200:
             return httpx.Response(200, json=ok_body(f"from {host}"))
         return httpx.Response(behaviour, json={"error": {"message": f"upstream {behaviour}"}})
 
 
-def make_settings(names=("a", "b"), rpm=100, daily_tokens=10_000, demo_ip_rpm=5):
-    backends = [BackendConfig(n, f"http://{n}.test/v1", f"model-{n}", None, 5) for n in names]
+def make_settings(names=("a", "b"), rpm=100, daily_tokens=10_000, demo_ip_rpm=5, options=None):
+    options = options or {}  # per-backend overrides of BackendConfig fields
+    backends = [
+        BackendConfig(n, f"http://{n}.test/v1", f"model-{n}", None, **{"timeout_s": 5, **options.get(n, {})})
+        for n in names
+    ]
     keys = {KEY: KeyPolicy("demo", rpm=rpm, daily_tokens=daily_tokens)}
     return Settings(backends=backends, keys=keys, demo_ip_rpm=demo_ip_rpm)
 

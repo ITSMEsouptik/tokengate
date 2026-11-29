@@ -1,8 +1,8 @@
 # TokenGate
 
-An OpenAI-compatible LLM gateway in FastAPI. One endpoint in front of several model backends, with **ordered fallback**, **per-key limits** and **Prometheus metrics**.
+An OpenAI-compatible LLM gateway in FastAPI. One endpoint in front of several model backends, with **streaming**, **ordered fallback**, **per-key limits** and **Prometheus metrics**.
 
-**v0.1 status:** non-streaming chat completions only. Streaming and a local GPU backend are on the roadmap, not in this release.
+**v0.2 status:** streamed and non-streamed chat completions. A local model served by Ollama works as the first backend; it is a local setup, not part of any public demo. The demo page does not stream.
 
 ## Architecture
 
@@ -23,7 +23,7 @@ flowchart LR
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/chat/completions` | OpenAI-compatible chat. `Authorization: Bearer <key>`. `stream: true` returns 400. Adds `X-TokenGate-Backend` and `X-TokenGate-Fallback` headers. |
+| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. Adds `X-TokenGate-Backend` and `X-TokenGate-Fallback` headers. |
 | `POST /demo/chat` | Used by the demo page. Body `{"prompt": "..."}`. Uses the `demo` key policy server-side, per-IP limit, `max_tokens` capped at 400. Response includes a `gateway` object: backend, every attempt with outcome and latency, total ms, tokens left today. |
 | `GET /` | Demo page |
 | `GET /metrics` | Prometheus metrics |
@@ -33,13 +33,48 @@ flowchart LR
 
 | Variable | Meaning |
 |---|---|
-| `BACKENDS` | **Required.** JSON list, tried in order: `{"name","base_url","model","api_key_env","timeout_s"}`. `api_key_env` names the env var holding that backend's key. |
+| `BACKENDS` | **Required.** JSON list, tried in order: `{"name","base_url","model","api_key_env"}` plus the optional fields below. `api_key_env` names the env var holding that backend's key. |
 | `GATEWAY_KEYS` | **Required.** JSON object: `{"<key>": {"name": "demo", "rpm": 20, "daily_tokens": 50000}}` |
 | `DEMO_KEY_NAME` | Policy name the demo page uses (default `demo`) |
 | `DEMO_IP_RPM` | Demo requests per minute per visitor IP (default 5) |
 | `MAX_PROMPT_CHARS` | Max total prompt characters (default 4000) |
 
 The service refuses to start if `BACKENDS` or `GATEWAY_KEYS` is missing.
+
+Optional fields per backend:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `connect_timeout_s` | 5 | Time to open the connection |
+| `first_token_timeout_s` | `timeout_s` | Streaming only: time until the first token. Never longer than `timeout_s` |
+| `timeout_s` | 20 | Total time for one call, including the whole stream |
+| `extra_body` | `{}` | JSON object merged into requests to this backend only. It cannot override `model` or `stream` |
+
+## Streaming
+
+- **Fallback only before the first token.** Until a backend produces its first token (text, reasoning or a tool call), any timeout, connection error, 429, 5xx or broken stream moves on to the next backend. The client sees nothing of the failed attempt.
+- **After the first token there is no fallback.** The HTTP status is already sent, so a later failure arrives as a final `data: {"error": ...}` event with no `data: [DONE]`. Treat a stream without `[DONE]` as incomplete.
+- **Tokens are charged however the stream ends.** The gateway asks the backend for usage (`stream_options.include_usage`). If the stream is cancelled, fails or has no usage, it charges an estimate (about 4 characters per token, at least one per received chunk) and counts it in `tokengate_estimated_usage_total`.
+
+```bash
+curl -N http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer sk-local" \
+  -d '{"messages":[{"role":"user","content":"Hello"}],"stream":true}'
+```
+
+## Local model (Ollama)
+
+Install [Ollama](https://ollama.com), pull a model, and list it first so hosted backends are only used when it fails:
+
+```bash
+export BACKENDS='[
+  {"name":"local","base_url":"http://127.0.0.1:11434/v1","model":"qwen3-vl:8b","connect_timeout_s":2,"first_token_timeout_s":90,"timeout_s":180},
+  {"name":"hosted","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":60}
+]'
+```
+
+- Give `first_token_timeout_s` room for loading the model on the first request.
+- `qwen3-vl:8b` reasons before answering. Its reasoning arrives in `delta.reasoning` and uses up `max_tokens`, so a small `max_tokens` can return an empty answer.
+- With a reasoning model, the first token that ends the fallback window may be a reasoning token.
 
 ## Run locally
 
@@ -72,20 +107,22 @@ export BACKENDS='[
 
 ## Design decisions
 
+- **No splicing of replies.** Switching backends mid-stream would join two models' answers, so fallback stops at the first token.
 - **Ordered fallback, not load balancing.** The first backend is the preferred one (cheapest or fastest, e.g. a local GPU later). Others exist only for availability, so order is the simplest correct policy.
 - **No fallback on other 4xx.** A 400 or 401 means the request or credentials are wrong; retrying elsewhere wastes a call and hides the bug. Only timeouts, connection errors, 429 and 5xx indicate the *backend* is the problem.
-- **In-memory limits.** Sliding-window RPM and a daily token budget (counted from the upstream `usage` field) live in the process. This is correct only because Cloud Run runs with `--max-instances 1`. Scaling out means moving this state to Redis.
+- **In-memory limits.** Sliding-window RPM and a daily token budget (counted from the upstream `usage` field, or estimated for incomplete streams) live in the process. This is correct only because Cloud Run runs with `--max-instances 1`. Scaling out means moving this state to Redis.
 - **Demo key stays server-side.** The browser calls `/demo/chat`; the gateway applies the demo policy itself, so no API key ships to the client. Abuse is bounded by the per-IP limit, the per-key RPM and the daily token budget.
 - **Constant-time key comparison** (`hmac.compare_digest`) when checking the bearer key.
 
 ## Known limits
 
-- No streaming yet.
+- The demo page does not stream.
+- Estimated token counts are rough.
 - Single instance only (in-memory limits, lost on restart).
 - The daily budget is checked before a call and charged after it, so one request can overshoot the budget slightly.
-- Local GPU backend is not part of the public demo.
+- A local GPU backend is not part of any public demo.
 - An upstream 401 (bad provider key) is passed back to the caller as 401, which can look like a gateway auth failure.
 
 ## Roadmap
 
-Streaming, local vLLM via a tunnel, Redis-backed limits, Grafana dashboard, benchmarks.
+Hardening, Redis-backed limits, Postgres usage log, circuit breaker, Grafana dashboard, vLLM and benchmarks.

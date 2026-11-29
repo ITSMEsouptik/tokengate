@@ -1,0 +1,164 @@
+"""Streaming replies (server-sent events).
+
+UpstreamStream reads one backend's stream. RelaySession forwards it to the client and
+charges the tokens exactly once, however the stream ends: completed, upstream failure,
+timeout, or the client going away.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+from collections.abc import AsyncIterator, Callable
+
+import httpx
+
+# A delta carrying any of these means the model has started answering.
+TOKEN_FIELDS = ("content", "reasoning", "reasoning_content", "refusal", "tool_calls", "function_call")
+DONE = "[DONE]"
+
+
+class StreamFailure(Exception):
+    """The backend's stream is unusable: an error event, bad data, or an early end."""
+
+
+def estimate_tokens(chars: int) -> int:
+    """Rough rule of thumb (about 4 characters per token), used only when usage is missing."""
+    return math.ceil(chars / 4)
+
+
+class UpstreamStream:
+    def __init__(self, backend: str, response: httpx.Response, deadline: float):
+        self.backend = backend
+        self.response = response
+        self.deadline = deadline  # event-loop time by which the whole stream must finish
+        self.usage: dict | None = None
+        self.output_chars = 0
+        self.token_chunks = 0
+        self.done = False
+        self._finish_seen = False
+        self._lines = response.aiter_lines()
+        self._buffer: list[tuple[str, dict]] = []
+
+    async def _read(self) -> tuple[str, dict, bool] | None:
+        """Next chunk as (raw data, parsed, carries a token); None when the stream is complete."""
+        async for line in self._lines:
+            if not line.startswith("data:"):
+                continue  # blank separators, comments, keep-alives
+            data = line[5:].strip()
+            if data == DONE:
+                break
+            try:
+                chunk = json.loads(data)
+            except ValueError as e:
+                raise StreamFailure("non-JSON event") from e
+            if not isinstance(chunk, dict) or "error" in chunk:
+                raise StreamFailure("error event")
+            return data, chunk, self._count(chunk)
+        # [DONE] or end of body. Either is only a success if the model said why it stopped.
+        if not self._finish_seen:
+            raise StreamFailure("stream ended early")
+        self.done = True
+        return None
+
+    def _count(self, chunk: dict) -> bool:
+        if isinstance(chunk.get("usage"), dict):
+            self.usage = chunk["usage"]
+        has_token = False
+        choices = chunk.get("choices") or []
+        # Backend output is untrusted: a wrong shape is a broken stream, not a gateway crash.
+        if not isinstance(choices, list):
+            raise StreamFailure("malformed event")
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            if choice.get("finish_reason"):
+                self._finish_seen = True
+            delta = choice.get("delta") or {}
+            if not isinstance(delta, dict):
+                raise StreamFailure("malformed event")
+            for name in TOKEN_FIELDS:
+                value = delta.get(name)
+                if value:
+                    has_token = True
+                    self.output_chars += len(value if isinstance(value, str) else json.dumps(value))
+        self.token_chunks += has_token
+        return has_token
+
+    async def read_until_first_token(self) -> None:
+        """Buffer events until the first token (or a complete, empty reply)."""
+        while True:
+            item = await self._read()
+            if item is None:
+                return
+            self._buffer.append(item[:2])
+            if item[2]:
+                return
+
+    async def chunks(self) -> AsyncIterator[tuple[str, dict]]:
+        for item in self._buffer:
+            yield item
+        self._buffer = []
+        while not self.done:
+            # The deadline wraps each read, never a yield: a timeout scope must not span one.
+            async with asyncio.timeout_at(self.deadline):
+                item = await self._read()
+            if item is not None:
+                yield item[:2]
+
+
+class RelaySession:
+    def __init__(
+        self,
+        stream: UpstreamStream,
+        prompt_chars: int,
+        client_wants_usage: bool,
+        on_end: Callable[[str, int, int, bool], None],
+    ):
+        self.stream = stream
+        self.prompt_chars = prompt_chars
+        self.client_wants_usage = client_wants_usage
+        self.on_end = on_end  # (outcome, prompt_tokens, completion_tokens, estimated)
+        self.outcome = "cancelled"  # stays so unless the stream reaches an end of its own
+        self._settled = False
+
+    async def events(self) -> AsyncIterator[str]:
+        try:
+            async for data, chunk in self.stream.chunks():
+                # We always ask upstream for usage; hide the usage-only event if the client didn't.
+                if not self.client_wants_usage and chunk.get("usage") and not chunk.get("choices"):
+                    continue
+                yield f"data: {data}\n\n"
+            self.outcome = "completed"
+            self.settle()  # before [DONE], so the client's next request sees the new budget
+            yield f"data: {DONE}\n\n"
+        except (TimeoutError, httpx.TimeoutException):
+            yield self._fail("timeout")
+        except (StreamFailure, httpx.HTTPError):
+            yield self._fail("upstream_error")
+
+    def _fail(self, outcome: str) -> str:
+        """Too late to fall back: tell the client inside the stream, and send no [DONE]."""
+        self.outcome = outcome
+        self.settle()
+        error = {"type": outcome, "message": f"Backend '{self.stream.backend}' failed mid-stream"}
+        return f"data: {json.dumps({'error': error})}\n\n"
+
+    def settle(self) -> None:
+        """Charge the tokens. Safe to call more than once."""
+        if self._settled:
+            return
+        self._settled = True
+        usage = self.stream.usage or {}
+        prompt = int(usage.get("prompt_tokens") or 0)
+        completion = int(usage.get("completion_tokens") or 0)
+        estimated = self.outcome != "completed" or not usage
+        if estimated:
+            # Some backends report running totals, so never go below what was reported.
+            prompt = max(prompt, estimate_tokens(self.prompt_chars))
+            completion = max(completion, self.stream.token_chunks, estimate_tokens(self.stream.output_chars))
+        self.on_end(self.outcome, prompt, completion, estimated)
+
+    async def close(self) -> None:
+        self.settle()
+        await self.stream.response.aclose()

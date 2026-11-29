@@ -3,6 +3,11 @@
 BACKENDS: JSON list, tried in order. Each entry:
   {"name": "gemini", "base_url": "https://.../v1beta/openai", "model": "gemini-2.5-flash",
    "api_key_env": "GEMINI_API_KEY", "timeout_s": 20}
+  Optional per backend:
+    timeout_s              total time allowed for one call, streamed or not (default 20)
+    connect_timeout_s      time allowed to open the connection (default 5)
+    first_token_timeout_s  streaming: time allowed until the first token (default: timeout_s)
+    extra_body             object merged into requests to this backend only
 Any OpenAI-compatible server works (vLLM, Ollama, Gemini's OpenAI endpoint, OpenAI).
 
 GATEWAY_KEYS: JSON object mapping API key -> policy:
@@ -23,7 +28,10 @@ class BackendConfig:
     base_url: str
     model: str
     api_key: str | None = None
-    timeout_s: float = 20.0
+    timeout_s: float = 20.0  # total, per call
+    connect_timeout_s: float = 5.0
+    first_token_timeout_s: float | None = None  # None: same as timeout_s
+    extra_body: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -56,6 +64,10 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
     out = []
     for item in items:
         key_env = item.get("api_key_env")
+        extra = item.get("extra_body", {})
+        if not isinstance(extra, dict):
+            raise ValueError(f"backend {item.get('name')}: extra_body must be a JSON object")
+        first = item.get("first_token_timeout_s")
         out.append(
             BackendConfig(
                 name=item["name"],
@@ -63,6 +75,9 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
                 model=item["model"],
                 api_key=os.environ.get(key_env) if key_env else None,
                 timeout_s=float(item.get("timeout_s", 20)),
+                connect_timeout_s=float(item.get("connect_timeout_s", 5)),
+                first_token_timeout_s=None if first is None else float(first),
+                extra_body=extra,
             )
         )
     return out
