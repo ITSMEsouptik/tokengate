@@ -96,8 +96,8 @@ class UpstreamStream:
                 return
 
     async def chunks(self) -> AsyncIterator[tuple[str, dict]]:
-        for item in self._buffer:
-            yield item
+        for buffered in self._buffer:
+            yield buffered
         self._buffer = []
         while not self.done:
             # The deadline wraps each read, never a yield: a timeout scope must not span one.

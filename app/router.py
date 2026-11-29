@@ -17,9 +17,9 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from . import metrics
 from .config import BackendConfig
 from .streaming import StreamFailure, UpstreamStream
-from . import metrics
 
 
 @dataclass
@@ -98,6 +98,7 @@ class Router:
 
         for backend in self.backends:
             started = time.perf_counter()
+            data: dict | None = None
             try:
                 async with asyncio.timeout(backend.timeout_s):
                     resp = await self.client.post(**_request_parts(backend, payload, stream=False))
@@ -118,7 +119,7 @@ class Router:
             attempts.append(Attempt(backend.name, outcome, round(latency_ms, 1)))
             metrics.observe_attempt(backend.name, outcome, latency_ms)
 
-            if outcome == "ok":
+            if data is not None:  # set only when the reply is a usable JSON object
                 return RouteResult(200, data, backend.name, attempts)
 
             if outcome.startswith("http_") and not _retryable(status):

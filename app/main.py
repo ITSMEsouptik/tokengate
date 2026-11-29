@@ -15,7 +15,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from . import metrics
 from .config import KeyPolicy, Settings, load_settings
 from .limits import DailyTokenBudget, SlidingWindowLimiter
-from .router import RouteResult, Router
+from .router import Router, RouteResult
 from .streaming import RelaySession
 
 STATIC = Path(__file__).parent / "static"
@@ -122,7 +122,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         """
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
-            return (400, {"error": {"type": "invalid_request", "message": "'messages' must be a non-empty list"}}, {}), payload, 0
+            message = "'messages' must be a non-empty list"
+            return (400, {"error": {"type": "invalid_request", "message": message}}, {}), payload, 0
         prompt_chars = _prompt_chars(messages)
         if prompt_chars > settings.max_prompt_chars:
             return (400, {"error": {"type": "invalid_request", "message": "Prompt too long"}}, {}), payload, 0
@@ -273,7 +274,8 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             return _error(503, "demo_disabled", "Demo is not configured")
         ip = client_ip(request, settings.trusted_proxy_hops)
         if not ip_limiter.allow(ip, settings.demo_ip_rpm):
-            return _error(429, "rate_limited", "Slow down: demo is limited per visitor", {"Retry-After": str(ip_limiter.retry_after(ip))})
+            retry = {"Retry-After": str(ip_limiter.retry_after(ip))}
+            return _error(429, "rate_limited", "Slow down: demo is limited per visitor", retry)
         try:
             data = await request.json()
         except ValueError:

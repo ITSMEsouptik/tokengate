@@ -1,0 +1,20 @@
+# Tool settings only; dependencies stay in requirements*.txt.
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+# Chosen explicitly so a ruff upgrade can't change what CI enforces:
+# E pycodestyle errors, F pyflakes (unused names, undefined names),
+# I import order, B bugbear (common bug patterns).
+select = ["E", "F", "I", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["app"]

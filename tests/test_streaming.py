@@ -80,7 +80,7 @@ async def test_relays_stream_and_charges_reported_usage(make_client):
     assert fake.bodies[0]["stream"] is True
     assert fake.bodies[0]["stream_options"]["include_usage"] is True
     after = tokens("a", "prompt"), tokens("a", "completion"), streams("a", "completed")
-    assert [x - y for x, y in zip(after, before)] == [7, 2, 1]
+    assert [x - y for x, y in zip(after, before, strict=True)] == [7, 2, 1]
 
 
 @pytest.mark.parametrize("wants, expected", [(False, False), (True, True)])
@@ -98,7 +98,9 @@ async def test_empty_but_finished_reply_is_a_success(make_client):
     assert fake.calls == ["a.test"]
 
 
-@pytest.mark.parametrize("first", [delta(reasoning="hmm"), delta(tool_calls=[{"index": 0}])], ids=["reasoning", "tool-call"])
+@pytest.mark.parametrize(
+    "first", [delta(reasoning="hmm"), delta(tool_calls=[{"index": 0}])], ids=["reasoning", "tool-call"]
+)
 async def test_reasoning_and_tool_calls_count_as_tokens(make_client, first):
     # the stream breaks right after this event; no fallback proves it counted as a token
     client, fake = await make_client({"a": sse(ROLE, first), "b": sse(*GOOD)})

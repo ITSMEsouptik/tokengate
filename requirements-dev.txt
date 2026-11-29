@@ -1,3 +1,6 @@
 -r requirements.txt
 pytest>=8
 pytest-asyncio>=0.23
+# Exact versions: a linter or type checker upgrade must not turn CI red on its own.
+ruff==0.17.6
+mypy==2.4.1
