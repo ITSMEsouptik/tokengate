@@ -203,11 +203,9 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         return result.status_code, result.body, info
 
     async def serve_stream(policy: KeyPolicy, payload: dict) -> Response:
-        refusal, payload, _ = admit(policy, payload)
-        if refusal is None and budget.remaining(policy.name, policy.daily_tokens) <= 0:
-            # Streams still check, then charge at the end; moving them onto the
-            # reservation is the next commit.
-            refusal = 429, {"error": {"type": "budget_exhausted", "message": "Daily token budget used up"}}, {}
+        refusal, payload, reserved = admit(policy, payload)
+        if refusal is None and not budget.try_reserve(policy.name, reserved, policy.daily_tokens):
+            refusal = budget_refusal(policy, reserved)
         if refusal:
             status, body, info = refusal
             return JSONResponse(body, status_code=status, headers=_gateway_headers(info))
@@ -216,15 +214,21 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
         options = options if isinstance(options, dict) else {}
         # Ask for usage so streamed replies are charged from real counts.
         upstream_payload = {**payload, "stream_options": {**options, "include_usage": True}}
-        result = await state["router"].open_stream(upstream_payload)
+        try:
+            result = await state["router"].open_stream(upstream_payload)
+        except BaseException:
+            budget.release(policy.name, reserved)  # cancelled or crashed before streaming
+            raise
         record(policy, result)
         if result.stream is None:
+            budget.release(policy.name, reserved)  # no backend started, nothing to charge
             return JSONResponse(result.body, status_code=result.status_code)
 
         backend = result.backend
 
         def on_end(outcome: str, prompt_t: int, completion_t: int, estimated: bool) -> None:
-            budget.add(policy.name, prompt_t + completion_t)
+            # Runs exactly once however the stream ends: swap the hold for what was used.
+            budget.settle(policy.name, reserved, prompt_t + completion_t)
             count_tokens(policy, backend, prompt_t, completion_t)
             metrics.STREAMS.labels(backend, outcome).inc()
             if estimated:

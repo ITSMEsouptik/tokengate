@@ -201,12 +201,44 @@ async def test_total_timeout_ends_the_stream(make_client):
 
 
 async def test_missing_usage_is_estimated_and_spends_the_budget(make_client):
+    # Reserves 2 + 10 of 50; the estimate for 400 characters (100 tokens) then spends it all.
     client, _ = await make_client({"a": sse(delta("x" * 400), delta(finish="stop"), "[DONE]")}, daily_tokens=50)
+    body = {**BODY, "max_tokens": 10}
     before = sample("tokengate_estimated_usage_total", backend="a")
-    assert (await post(client)).status_code == 200
+    assert (await post(client, body)).status_code == 200
     assert sample("tokengate_estimated_usage_total", backend="a") == before + 1
-    r = await post(client)
+    r = await post(client, body)
     assert r.status_code == 429 and r.json()["error"]["type"] == "budget_exhausted"
+
+
+# ---- budget reservation --------------------------------------------------------
+
+async def test_concurrent_streams_cannot_overspend_budget(make_client):
+    # Each stream reserves 2 (prompt) + 20 (cap) = 22; a budget of 30 fits one at a time.
+    client, _ = await make_client({"a": sse(*GOOD)}, delay_s=0.05, daily_tokens=30)
+    body = {**BODY, "max_tokens": 20}
+    results = await asyncio.gather(*[post(client, body) for _ in range(10)])
+    codes = sorted(r.status_code for r in results)
+    assert codes == [200] + [429] * 9
+
+
+async def test_completed_stream_settles_to_reported_usage(make_client):
+    # Each hold of 22 is swapped for the reported 7 + 2 = 9. Without settling, only one
+    # stream would fit in 40; with it, three do (27 used), then 13 is too little to hold 22.
+    client, _ = await make_client({"a": sse(*GOOD)}, daily_tokens=40)
+    body = {**BODY, "max_tokens": 20}
+    for _ in range(3):
+        assert (await post(client, body)).status_code == 200
+    r = await post(client, body)
+    assert r.status_code == 429 and "13 tokens left" in r.json()["error"]["message"]
+
+
+async def test_stream_hold_released_when_no_backend_starts(make_client):
+    # If the failed attempt kept its hold of 92, the second request would get 429, not 502.
+    client, _ = await make_client({"a": 500}, daily_tokens=100)
+    body = {**BODY, "max_tokens": 90}
+    assert (await post(client, body)).status_code == 502
+    assert (await post(client, body)).status_code == 502
 
 
 @pytest.mark.parametrize("spec_version", ["2.3", "2.4"])

@@ -121,7 +121,7 @@ export BACKENDS='[
 - The demo page does not stream.
 - Estimated token counts are rough.
 - Single instance only (in-memory limits, lost on restart).
-- Non-streamed requests reserve an *estimate* of the prompt (4 chars per token), so real usage can overshoot the budget slightly. Streams are still checked before and charged after.
+- Requests, streamed or not, reserve an *estimate* of the prompt (4 chars per token) plus the completion cap, so real usage can overshoot the budget slightly.
 - A local GPU backend is not part of any public demo.
 - An upstream 401 (bad provider key) is passed back to the caller as 401, which can look like a gateway auth failure.
 
