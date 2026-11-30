@@ -22,11 +22,20 @@ class StreamFailure(Exception):
     """The backend's stream is unusable: an error event, bad data, or an early end."""
 
 
+# No real reply comes near this; it only stops an absurd count from using up a day's budget.
+# A fixed ceiling, not the request's hold: backends count tokens slightly differently, so an
+# honest count can go a little over what was held.
+MAX_TOKEN_COUNT = 10_000_000
+
+
 def token_count(value) -> int:
     """A usage number from the upstream. It is untrusted, so anything odd counts as 0:
-    a string or dict would crash the int() call, and a negative count would refund budget."""
+    a string or dict would crash int(), a negative count would cancel out real usage, and
+    an absurd one would use up the caller's whole daily budget."""
     # bool is a subclass of int in Python, so True would otherwise pass as 1.
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    if not isinstance(value, int) or isinstance(value, bool):
+        return 0
+    return value if 0 < value <= MAX_TOKEN_COUNT else 0
 
 
 def estimate_tokens(chars: int) -> int:
