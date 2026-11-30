@@ -52,13 +52,14 @@ async def test_no_model_uses_the_default_route(make_client):
     assert r.headers["x-tg-route-used"] == "local"
 
 
-async def test_unknown_model_is_404_and_costs_nothing(make_client):
+@pytest.mark.parametrize("stream", [False, True])
+async def test_unknown_model_is_404_and_costs_nothing(make_client, stream):
     # A 404 must not use up the caller's rate limit: with rpm=1 the next request still passes.
-    client, fake = await routed(make_client, rpm=1)
-    r = await post(client, model="gpt-4o")
+    client, fake = await routed(make_client, rpm=1, stream=stream)
+    r = await post(client, model="gpt-4o", stream=stream)
     assert r.status_code == 404 and r.json()["error"]["type"] == "model_not_found"
     assert fake.calls == []
-    assert (await post(client, model="cloud")).status_code == 200
+    assert (await post(client, model="cloud", stream=stream)).status_code == 200
 
 
 async def test_model_that_is_not_a_string_is_400(make_client):
@@ -98,6 +99,12 @@ async def test_route_hosted_skips_local(make_client):
     assert r.status_code == 200 and fake.calls == ["b.test"]
 
 
+async def test_route_header_ignores_case_and_spaces(make_client):
+    client, fake = await routed(make_client)
+    r = await post(client, model="article", route=" Hosted ")
+    assert r.status_code == 200 and fake.calls == ["b.test"]
+
+
 async def test_unknown_route_value_is_400(make_client):
     client, fake = await routed(make_client)
     r = await post(client, model="article", route="cheapest")
@@ -125,6 +132,24 @@ async def test_hosted_only_mode_route_with_no_hosted_backend_is_503(make_client)
     client, fake = await routed(make_client, mode="hosted-only")
     r = await post(client, model="local")
     assert r.status_code == 503 and r.json()["error"]["type"] == "no_backend_for_route"
+    assert fake.calls == []
+
+
+async def test_hosted_only_mode_and_local_header_is_503_not_400(make_client):
+    # The route lists a local backend; only this deployment's TG_MODE removed it. On the PC
+    # the same request succeeds, so it is a limit of the deployment (503), not a bad request.
+    client, fake = await routed(make_client, mode="hosted-only")
+    r = await post(client, model="article", route="local")
+    assert r.status_code == 503 and r.json()["error"]["type"] == "no_backend_for_route"
+    assert "local backend" in r.json()["error"]["message"]
+    assert fake.calls == []
+
+
+async def test_header_asking_for_what_the_route_never_has_is_400_in_any_mode(make_client):
+    # Route "local" has no hosted backend on any deployment: the caller's mistake.
+    client, fake = await routed(make_client, mode="hosted-only")
+    r = await post(client, model="local", route="hosted")
+    assert r.status_code == 400 and r.json()["error"]["type"] == "route_not_allowed"
     assert fake.calls == []
 
 
@@ -186,6 +211,18 @@ def test_route_settings_are_parsed(monkeypatch):
     assert [b.kind for b in s.backends] == ["local", "hosted"]
     assert s.routes == {"local": ["ollama"], "article": ["ollama", "claude"]}
     assert (s.default_route, s.mode) == ("article", "hosted-only")
+
+
+@pytest.mark.parametrize("routes", ['{"x": "ab"}', '["a"]', '{"x": [1]}'])
+def test_routes_with_the_wrong_shape_refuse_to_start(monkeypatch, routes):
+    # Without the shape check, "ab" would quietly become the chain ["a", "b"].
+    backends = [{"name": n, "kind": "hosted", "base_url": f"http://{n}/v1", "model": "m"} for n in "ab"]
+    monkeypatch.setenv("BACKENDS", json.dumps(backends))
+    monkeypatch.setenv("GATEWAY_KEYS", '{"k":{"name":"demo"}}')
+    monkeypatch.setenv("ROUTES", routes)
+    monkeypatch.setenv("DEFAULT_ROUTE", "x")
+    with pytest.raises(ValueError, match="ROUTES must be"):
+        load_settings()
 
 
 def test_backend_kind_is_required(monkeypatch):
