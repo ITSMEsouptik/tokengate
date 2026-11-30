@@ -226,6 +226,17 @@ def test_routes_with_the_wrong_shape_refuse_to_start(monkeypatch, routes):
         load_settings()
 
 
+def test_keys_never_appear_in_printed_config():
+    # A printed or logged config object must not leak a provider key or a caller's key.
+    from app.config import BackendConfig, KeyPolicy, Settings
+    backend = BackendConfig("x", "http://x/v1", "m", "sk-SECRET-123", kind="hosted")
+    settings = Settings(backends=[backend], keys={"gw-key": KeyPolicy("demo")})
+    assert "sk-SECRET-123" not in repr(backend)
+    assert "sk-SECRET-123" not in repr(settings) and "sk-SECRET-123" not in str(settings)
+    # The callers' gateway keys are the dict's keys: just as secret.
+    assert "gw-key" not in repr(settings)
+
+
 def test_backend_kind_is_required(monkeypatch):
     # Required, not defaulted: a forgotten kind would silently route local traffic as hosted.
     monkeypatch.setenv("BACKENDS", json.dumps([{"name": "x", "base_url": "http://x/v1", "model": "m"}]))

@@ -49,7 +49,7 @@ class BackendConfig:
     name: str
     base_url: str
     model: str
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)  # never printed or logged
     timeout_s: float = 20.0  # total, per call
     connect_timeout_s: float = 5.0
     first_token_timeout_s: float | None = None  # None: same as timeout_s
@@ -70,7 +70,7 @@ class KeyPolicy:
 @dataclass(frozen=True)
 class Settings:
     backends: list[BackendConfig]
-    keys: dict[str, KeyPolicy]
+    keys: dict[str, KeyPolicy] = field(repr=False)  # the dict's keys are the callers' API keys
     demo_key_name: str = "demo"
     demo_ip_rpm: int = 5
     max_prompt_chars: int = 4_000

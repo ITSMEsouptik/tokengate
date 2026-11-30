@@ -78,10 +78,11 @@ class BackendHealth:
         if outcome == "cancelled":
             return  # says nothing about the backend; a cancelled trial frees the slot
         if is_failure(outcome):
-            # Only a success resets the count, so during a trial it is still >= the limit
-            # and one failed trial opens the breaker again.
             self.failures += 1
-            if self.failures >= self.failures_to_open:
+            # Open (again) only on news: the trial failing, or the limit reached while closed.
+            # A call admitted earlier that fails while the breaker is already open or testing
+            # says nothing new, so it doesn't restart the cooldown or cut the trial short.
+            if trial or (self.state == "closed" and self.failures >= self.failures_to_open):
                 self.opened_at = self.clock()
                 self._set_state("open")
         else:

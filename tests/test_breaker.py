@@ -150,6 +150,38 @@ def test_each_half_open_period_gets_its_own_trial():
     assert h.admit() == (None, True)
 
 
+def test_a_late_failure_does_not_restart_the_cooldown():
+    # Decided 2026-11-30: calls admitted before the breaker opened and failing later add no
+    # news (it's already open), so the cooldown still runs from the moment it opened.
+    h, now = make(failures=2, cooldown=30)
+    admitted = [h.admit()[1] for _ in range(4)]  # four calls in flight while closed
+    for trial in admitted[:2]:
+        h.record("timeout", trial)
+        h.release()
+    assert h.state == "open"
+    for when, trial in zip([20, 29], admitted[2:], strict=True):
+        now[0] = when
+        h.record("timeout", trial)
+        h.release()
+    now[0] = 30
+    assert h.admit() == (None, True)  # not 59
+
+
+def test_a_late_failure_does_not_end_a_half_open_period():
+    # Only the trial's own result decides it; an older call failing now is stale news.
+    h, now = make(failures=1, cooldown=30)
+    _, slow = h.admit()
+    call(h, "timeout")
+    now[0] = 30
+    _, trial = h.admit()
+    h.record("timeout", slow)
+    h.release()
+    assert h.state == "half_open"
+    h.record("ok", trial)
+    h.release()
+    assert h.state == "closed"
+
+
 def test_queue_full_skips_without_counting_as_a_failure():
     h, _ = make(failures=1, max_in_flight=2)
     assert h.admit() == (None, False)
@@ -264,6 +296,51 @@ async def test_a_cancelled_call_frees_its_queue_slot(make_client, stream):
         await task
     assert (await post(client, stream)).status_code == 200
     assert fake.calls == ["a.test", "a.test"]
+
+
+async def test_a_normal_call_frees_its_queue_slot(make_client):
+    # With one slot, two calls one after the other must both reach a.
+    client, fake = await make_client({"a": 200, "b": 200}, options={"a": {"max_in_flight": 1}})
+    for _ in range(3):
+        r = await post(client)
+        assert "x-tg-fallback-reason" not in r.headers
+    assert fake.calls == ["a.test"] * 3
+
+
+async def test_a_stream_that_fails_before_its_first_token_frees_its_slot(make_client):
+    first = [True]
+
+    def fails_once(request):
+        if first[0]:
+            first[0] = False
+            return httpx.Response(503, json={"error": {"message": "busy"}})
+        return sse(*GOOD)(request)
+
+    client, fake = await make_client({"a": fails_once, "b": sse(*GOOD)}, options={"a": {"max_in_flight": 1}})
+    assert (await post(client, stream=True)).headers["x-tg-fallback-reason"] == "http_503"
+    r = await post(client, stream=True)
+    assert "x-tg-fallback-reason" not in r.headers
+    assert fake.calls == ["a.test", "b.test", "a.test"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_skipped_then_failed_is_502_not_503(make_client, stream):
+    # a is skipped (breaker open) and b really fails: a backend was called, so 502.
+    client, fake = await make_client({"a": DOWN, "b": 500}, options={"a": {"breaker_failures": 1}})
+    assert (await post(client, stream)).status_code == 502
+    r = await post(client, stream)
+    assert r.status_code == 502 and "retry-after" not in r.headers
+    assert fake.calls == ["a.test", "b.test", "b.test"]
+
+
+async def test_retry_after_is_the_soonest_backend(make_client):
+    client, _ = await make_client({"a": DOWN, "b": DOWN}, options={
+        "a": {"breaker_failures": 1, "breaker_cooldown_s": 30},
+        "b": {"breaker_failures": 1, "breaker_cooldown_s": 5},
+    })
+    assert (await post(client)).status_code == 502
+    r = await post(client)
+    assert r.status_code == 503 and 1 <= int(r.headers["retry-after"]) <= 5
 
 
 def test_breaker_and_queue_settings_are_parsed(monkeypatch):
