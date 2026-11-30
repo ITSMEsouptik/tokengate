@@ -1,3 +1,5 @@
+import random
+
 from app.limits import DailyTokenBudget, SlidingWindowLimiter
 
 
@@ -77,6 +79,20 @@ def test_refusal_that_empties_a_queue_does_not_crash_the_sweep():
     assert lim.allow("other", 10)  # sweep at 65 keeps team (55 s old)
     now[0] = 71
     assert not lim.allow("team", 0)  # no sweep due; trims team's expired event, refused
+    assert lim.size == 1  # the emptied subject is gone, not stored as an empty queue
     now[0] = 130
     assert lim.allow("other", 10)  # next sweep must not crash
     assert lim.allow("team", 10)
+
+
+def test_no_empty_queue_is_ever_stored_under_random_traffic():
+    # The invariant the sweep relies on, checked after every call rather than at one
+    # hand-picked timeline (a single timeline passes even with the bug if shifted a little).
+    for seed in range(5):
+        rng = random.Random(seed)
+        now = [0.0]
+        lim = SlidingWindowLimiter(window_s=60, clock=lambda now=now: now[0])  # bind this seed's clock
+        for _ in range(5_000):
+            now[0] += rng.choice([0, 0.5, 5, 30, 61])
+            lim.allow(rng.choice(["a", "b", "c", "d"]), rng.choice([0, 1, 2, 5]))
+            assert all(lim._events.values()), f"empty queue stored (seed {seed})"
