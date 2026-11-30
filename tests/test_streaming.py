@@ -213,6 +213,26 @@ async def test_missing_usage_is_estimated_and_spends_the_budget(make_client):
     assert r.status_code == 429 and r.json()["error"]["type"] == "budget_exhausted"
 
 
+@pytest.mark.parametrize("odd", ["lots", {"n": 1}, -500])
+async def test_odd_usage_numbers_still_end_the_stream_and_release_the_hold(make_client, odd):
+    # Usage is untrusted upstream data. A bad value used to raise inside settle: no [DONE],
+    # no log line, and the hold of 22 leaked, so the second request got 429.
+    # A negative count must not refund budget either; odd values count as 0, as in the
+    # non-streamed path.
+    usage = {"choices": [], "usage": {"prompt_tokens": odd, "completion_tokens": 2}}
+    lines = []
+    client, _ = await make_client(
+        {"a": sse(ROLE, delta("hi"), delta(finish="stop"), usage, "[DONE]")}, daily_tokens=40, log_sink=lines.append
+    )
+    body = {**BODY, "max_tokens": 20}
+    for _ in range(2):
+        r = await post(client, body)
+        assert r.status_code == 200 and events(r)[-1] == "[DONE]"
+    assert len(lines) == 2
+    r = await post(client, {**BODY, "max_tokens": 40})
+    assert r.status_code == 429 and "36 tokens left" in r.json()["error"]["message"]
+
+
 # ---- budget reservation --------------------------------------------------------
 
 async def test_concurrent_streams_cannot_overspend_budget(make_client):
