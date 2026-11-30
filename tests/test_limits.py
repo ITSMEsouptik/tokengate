@@ -63,3 +63,20 @@ def test_reading_the_budget_does_not_create_entries():
     b = DailyTokenBudget(today=lambda: "2026-11-28")
     assert b.remaining("never-used", 100) == 100
     assert b.size == 0
+
+
+def test_refusal_that_empties_a_queue_does_not_crash_the_sweep():
+    # Two keys share a policy name (so one queue); one of them has rpm 0. Found on 2026-11-30:
+    # the refused rpm-0 call trimmed the shared queue to empty and left it stored, and the
+    # next sweep's q[-1] raised IndexError on every call until restart.
+    now = [0.0]
+    lim = SlidingWindowLimiter(window_s=60, clock=lambda: now[0])
+    now[0] = 10
+    assert lim.allow("team", 10)  # team's only event is at t=10
+    now[0] = 65
+    assert lim.allow("other", 10)  # sweep at 65 keeps team (55 s old)
+    now[0] = 71
+    assert not lim.allow("team", 0)  # no sweep due; trims team's expired event, refused
+    now[0] = 130
+    assert lim.allow("other", 10)  # next sweep must not crash
+    assert lim.allow("team", 10)

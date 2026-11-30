@@ -11,7 +11,10 @@ from datetime import datetime, timezone
 
 
 class SlidingWindowLimiter:
-    """Allows at most `limit` events per `window_s` seconds per subject."""
+    """Allows at most `limit` events per `window_s` seconds per subject.
+
+    Invariant: every stored queue holds at least one event. The sweep relies on it.
+    """
 
     def __init__(self, window_s: float = 60.0, clock=time.monotonic):
         self.window_s = window_s
@@ -30,7 +33,11 @@ class SlidingWindowLimiter:
             self._sweep(now)
         q = self._events.get(subject, deque())
         while q and now - q[0] >= self.window_s:
-            q.popleft()
+            q.popleft()  # trims the stored queue in place
+        if not q:
+            # Trimmed to empty: forget the subject now, or a refusal below would leave
+            # an empty queue stored and break the invariant (the sweep reads q[-1]).
+            self._events.pop(subject, None)
         if len(q) >= limit:
             return False
         q.append(now)
