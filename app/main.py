@@ -16,7 +16,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from . import metrics
-from .config import KeyPolicy, Settings, load_settings
+from .config import KINDS, BackendConfig, KeyPolicy, Settings, load_settings
 from .limits import DailyTokenBudget, SlidingWindowLimiter
 from .requestlog import RequestLog, Sink, request_id, stdout_sink
 from .router import Router, RouteResult
@@ -25,6 +25,8 @@ from .streaming import RelaySession, token_count
 STATIC = Path(__file__).parent / "static"
 DEMO_MAX_TOKENS = 400
 CAP_FIELDS = ("max_tokens", "max_completion_tokens")
+# X-TG-Route values and the backend kinds each one keeps. It only narrows a route's chain.
+ROUTE_CHOICES = {"auto": KINDS, "local": ("local",), "hosted": ("hosted",)}
 
 
 def _error(status: int, type_: str, message: str, headers: dict | None = None) -> JSONResponse:
@@ -55,6 +57,9 @@ def _gateway_headers(info: dict) -> dict:
     if info.get("backend"):
         headers["X-TokenGate-Backend"] = info["backend"]
         headers["X-TokenGate-Fallback"] = str(info["fell_back"]).lower()
+        headers["X-TG-Route-Used"] = info["route_used"]
+        if info.get("fallback_reason"):
+            headers["X-TG-Fallback-Reason"] = info["fallback_reason"]
     if "retry_after" in info:
         headers["Retry-After"] = str(info["retry_after"])
     return headers
@@ -106,6 +111,8 @@ def create_app(
     key_limiter = SlidingWindowLimiter()
     ip_limiter = SlidingWindowLimiter()
     budget = DailyTokenBudget()
+    chains = settings.chains()  # route name -> backends, TG_MODE already applied
+    kind_of = {b.name: b.kind for b in settings.backends}
     state: dict = {"client": client}
 
     @asynccontextmanager
@@ -113,7 +120,7 @@ def create_app(
         owns_client = state["client"] is None
         if owns_client:
             state["client"] = httpx.AsyncClient()
-        state["router"] = Router(settings.backends, state["client"])
+        state["router"] = Router(state["client"])
         yield
         if owns_client:
             await state["client"].aclose()
@@ -128,6 +135,36 @@ def create_app(
             if hmac.compare_digest(presented.encode(), key.encode()):
                 return policy
         return None
+
+    def pick_chain(
+        payload: dict, route_header: str | None, log: RequestLog
+    ) -> tuple[tuple[int, dict, dict] | None, list[BackendConfig]]:
+        """The backends to try for this request: (refusal or None, chain).
+
+        Runs before the rate limit and the budget hold, so a refused route costs nothing.
+        """
+        def refuse(status: int, type_: str, message: str):
+            return (status, {"error": {"type": type_, "message": message}}, {}), []
+
+        model = payload.get("model")
+        if model is not None and not isinstance(model, str):
+            return refuse(400, "invalid_request", "'model' must be a string")
+        # Without ROUTES, every model name uses the one chain (the behaviour before routes).
+        route = model if settings.routes and model is not None else settings.default_route
+        if route not in chains:
+            return refuse(404, "model_not_found", f"Model '{route[:100]}' is not a configured route")
+        log.route = route
+        choice = (route_header or "auto").strip().lower()
+        if choice not in ROUTE_CHOICES:
+            return refuse(400, "invalid_request", "X-TG-Route must be auto, local or hosted")
+        if not chains[route]:
+            # TG_MODE removed every backend: a limit of this deployment, not the caller's mistake.
+            message = f"Route '{route}' has no backend when TG_MODE is {settings.mode}"
+            return refuse(503, "no_backend_for_route", message)
+        chain = [b for b in chains[route] if b.kind in ROUTE_CHOICES[choice]]
+        if not chain:
+            return refuse(400, "route_not_allowed", f"Route '{route}' has no {choice} backend")
+        return None, chain
 
     def admit(policy: KeyPolicy, payload: dict) -> tuple[tuple[int, dict, dict] | None, dict, int]:
         """Validation, completion cap and RPM.
@@ -177,13 +214,27 @@ def create_app(
         if result.status_code == 200 and result.fell_back:
             metrics.FALLBACKS.inc()
 
+    def route_facts(result: RouteResult) -> dict:
+        """Which kind of backend answered, and why the first one in the chain didn't."""
+        return {
+            "route_used": kind_of.get(result.backend) if result.backend else None,
+            "fallback_reason": result.attempts[0].outcome if result.fell_back else None,
+        }
+
     def log_route(log: RequestLog, result: RouteResult) -> None:
         log.backend, log.fell_back = result.backend, result.fell_back
         log.attempts = [a.__dict__ for a in result.attempts]
+        facts = route_facts(result)
+        log.route_used, log.fallback_reason = facts["route_used"], facts["fallback_reason"]
 
-    async def serve(policy: KeyPolicy, payload: dict, log: RequestLog) -> tuple[int, dict, dict]:
+    async def serve(
+        policy: KeyPolicy, payload: dict, log: RequestLog, route_header: str | None = None
+    ) -> tuple[int, dict, dict]:
         """Runs limits, routing and accounting. Returns (status, body, gateway_info)."""
         log.key, log.model = policy.name, _requested_model(payload)
+        refusal, chain = pick_chain(payload, route_header, log)
+        if refusal:
+            return refusal
         refusal, payload, reserved = admit(policy, payload)
         if refusal:
             return refusal
@@ -194,7 +245,7 @@ def create_app(
 
         started = time.perf_counter()
         try:
-            result = await state["router"].chat(payload)
+            result = await state["router"].chat(payload, chain)
         except BaseException:
             # BaseException also covers CancelledError (client went away):
             # a hold that is never released would shrink the budget for the day.
@@ -219,15 +270,21 @@ def create_app(
         info = {
             "backend": result.backend,
             "fell_back": result.fell_back,
+            **route_facts(result),
             "attempts": [a.__dict__ for a in result.attempts],
             "total_ms": total_ms,
             "tokens_remaining_today": budget.remaining(policy.name, policy.daily_tokens),
         }
         return result.status_code, result.body, info
 
-    async def serve_stream(policy: KeyPolicy, payload: dict, log: RequestLog) -> Response:
+    async def serve_stream(
+        policy: KeyPolicy, payload: dict, log: RequestLog, route_header: str | None = None
+    ) -> Response:
         log.key, log.model, log.stream = policy.name, _requested_model(payload), True
-        refusal, payload, reserved = admit(policy, payload)
+        refusal, chain = pick_chain(payload, route_header, log)
+        reserved = 0
+        if refusal is None:
+            refusal, payload, reserved = admit(policy, payload)
         if refusal is None and not budget.try_reserve(policy.name, reserved, policy.daily_tokens):
             refusal = budget_refusal(policy, reserved)
         if refusal:
@@ -239,7 +296,7 @@ def create_app(
         # Ask for usage so streamed replies are charged from real counts.
         upstream_payload = {**payload, "stream_options": {**options, "include_usage": True}}
         try:
-            result = await state["router"].open_stream(upstream_payload)
+            result = await state["router"].open_stream(upstream_payload, chain)
         except BaseException:
             budget.release(policy.name, reserved)  # cancelled or crashed before streaming
             raise
@@ -266,7 +323,7 @@ def create_app(
         session = RelaySession(
             result.stream, _prompt_chars(payload["messages"]), options.get("include_usage") is True, on_end
         )
-        headers = _gateway_headers({"backend": backend, "fell_back": result.fell_back})
+        headers = _gateway_headers({"backend": backend, "fell_back": result.fell_back, **route_facts(result)})
         # Tell proxies not to buffer, or tokens arrive all at once.
         headers |= {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         return _RelayResponse(session, headers)
@@ -317,9 +374,10 @@ def create_app(
             return _error(400, "invalid_request", "Body must be JSON")
         if not isinstance(payload, dict):
             return _error(400, "invalid_request", "Body must be a JSON object")
+        route_header = request.headers.get("x-tg-route")
         if payload.get("stream"):
-            return await serve_stream(policy, payload, log)
-        status, body, info = await serve(policy, payload, log)
+            return await serve_stream(policy, payload, log, route_header)
+        status, body, info = await serve(policy, payload, log, route_header)
         return JSONResponse(body, status_code=status, headers=_gateway_headers(info))
 
     @app.post("/demo/chat")

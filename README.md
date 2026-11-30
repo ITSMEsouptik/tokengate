@@ -1,6 +1,6 @@
 # TokenGate
 
-An OpenAI-compatible LLM gateway in FastAPI. One endpoint in front of several model backends, with **streaming**, **ordered fallback**, **per-key limits** and **Prometheus metrics**.
+An OpenAI-compatible LLM gateway in FastAPI. One endpoint in front of several model backends, with **streaming**, **routes in config with ordered fallback**, **per-key limits** and **Prometheus metrics**.
 
 **v0.2 status:** streamed and non-streamed chat completions. A local model served by Ollama works as the first backend; it is a local setup, not part of any public demo. The demo page does not stream.
 
@@ -23,7 +23,7 @@ flowchart LR
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. Adds `X-TokenGate-Backend` and `X-TokenGate-Fallback` headers. |
+| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. `model` picks the route; optional `X-TG-Route` header (see [Routes](#routes)). Adds `X-TokenGate-Backend`, `X-TokenGate-Fallback`, `X-TG-Route-Used` and, after a fallback, `X-TG-Fallback-Reason`. |
 | `POST /demo/chat` | Used by the demo page. Body `{"prompt": "..."}`. Uses the `demo` key policy server-side, per-IP limit, `max_tokens` capped at 400. Response includes a `gateway` object: backend, every attempt with outcome and latency, total ms, tokens left today. |
 | `GET /` | Demo page |
 | `GET /metrics` | Prometheus metrics |
@@ -33,7 +33,10 @@ flowchart LR
 
 | Variable | Meaning |
 |---|---|
-| `BACKENDS` | **Required.** JSON list, tried in order: `{"name","base_url","model","api_key_env"}` plus the optional fields below. `api_key_env` names the env var holding that backend's key. |
+| `BACKENDS` | **Required.** JSON list: `{"name","kind","base_url","model","api_key_env"}` plus the optional fields below. `kind` is required: `local` (your own machine) or `hosted` (a provider). `api_key_env` names the env var holding that backend's key. |
+| `ROUTES` | JSON object: model name → backend names, tried in order: `{"local": ["ollama"], "article": ["ollama", "claude"]}`. Unset: every request uses all `BACKENDS` in order, whatever `model` it names. |
+| `DEFAULT_ROUTE` | Route for requests with no `model` (default `default`) |
+| `TG_MODE` | `local-first` (default) or `hosted-only`, which drops `local` backends from every route |
 | `GATEWAY_KEYS` | **Required.** JSON object: `{"<key>": {"name": "demo", "rpm": 20, "daily_tokens": 50000}}` |
 | `DEMO_KEY_NAME` | Policy name the demo page uses (default `demo`) |
 | `DEMO_IP_RPM` | Demo requests per minute per visitor IP (default 5) |
@@ -41,7 +44,7 @@ flowchart LR
 | `TRUSTED_PROXY_HOPS` | Reverse proxies you run in front of the app (default 0). With 0, `X-Forwarded-For` is ignored and the socket peer is the visitor; with N, the Nth entry from the right is. Set it to match your platform, or all demo visitors share one per-IP limit. |
 | `DEFAULT_MAX_TOKENS` | Completion cap sent upstream when the client sends none (default 1024). The demo always uses 400. |
 
-The service refuses to start if `BACKENDS` or `GATEWAY_KEYS` is missing.
+The service refuses to start if `BACKENDS` or `GATEWAY_KEYS` is missing, or if the routes don't fit the backends: a route names an unknown backend, lists one twice or is empty, `DEFAULT_ROUTE` is not a route, a `kind` or `TG_MODE` is not one of its values, backend names repeat, or `TG_MODE` is `hosted-only` with no hosted backend.
 
 Optional fields per backend:
 
@@ -51,6 +54,25 @@ Optional fields per backend:
 | `first_token_timeout_s` | `timeout_s` | Streaming only: time until the first token. Never longer than `timeout_s` |
 | `timeout_s` | 20 | Total time for one call, including the whole stream |
 | `extra_body` | `{}` | JSON object merged into requests to this backend only. It cannot override `model` or `stream` |
+
+## Routes
+
+The request's `model` names a route; the route is a list of backends tried in order (see [Design decisions](#design-decisions) for the fallback rules). A request with no `model` uses `DEFAULT_ROUTE`.
+
+| Header `X-TG-Route` | Keeps from the route's chain |
+|---|---|
+| `auto` (default) | every backend |
+| `local` | `local` backends only: never sends the prompt to a provider |
+| `hosted` | `hosted` backends only |
+
+| Case | Response |
+|---|---|
+| `model` is not a route (only when `ROUTES` is set) | `404 model_not_found` |
+| `X-TG-Route` is not one of the values above | `400 invalid_request` |
+| `X-TG-Route` leaves no backend (e.g. `hosted` on a local-only route) | `400 route_not_allowed` |
+| `TG_MODE=hosted-only` leaves the route with no backend | `503 no_backend_for_route` |
+
+These are checked before the rate limit and the token budget, so a refused route costs nothing. The response says which kind of backend answered (`X-TG-Route-Used: local | hosted`) and, after a fallback, why the first one was skipped (`X-TG-Fallback-Reason`: `timeout`, `connect_error`, `bad_response`, `bad_stream` or `http_<code>`).
 
 ## Streaming
 
@@ -68,7 +90,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer sk-l
 Every request to `/v1/chat/completions` and `/demo/chat` writes one JSON line to stdout when it finishes (a stream, when it ends):
 
 ```json
-{"event": "request", "request_id": "manual-1", "path": "/v1/chat/completions", "stream": false, "key": "local-test", "model": null, "status": 502, "error": "upstream_unavailable", "backend": null, "fell_back": false, "attempts": [{"backend": "dead", "outcome": "connect_error", "latency_ms": 14.5}], "prompt_tokens": 0, "completion_tokens": 0, "usage_estimated": false, "stream_outcome": null, "ttft_ms": null, "latency_ms": 14.8}
+{"event": "request", "request_id": "manual-1", "path": "/v1/chat/completions", "stream": false, "key": "local-test", "model": null, "route": "local", "status": 502, "error": "upstream_unavailable", "backend": null, "fell_back": false, "route_used": null, "fallback_reason": null, "attempts": [{"backend": "dead", "outcome": "connect_error", "latency_ms": 14.5}], "prompt_tokens": 0, "completion_tokens": 0, "usage_estimated": false, "stream_outcome": null, "ttft_ms": null, "latency_ms": 14.8}
 ```
 
 - `X-Request-ID`: send one (letters, digits, `.`, `_`, `-`, up to 64) to follow a call across services; otherwise the gateway makes one. Either way it comes back in the response header.
@@ -77,13 +99,14 @@ Every request to `/v1/chat/completions` and `/demo/chat` writes one JSON line to
 
 ## Local model (Ollama)
 
-Install [Ollama](https://ollama.com), pull a model, and list it first so hosted backends are only used when it fails:
+Install [Ollama](https://ollama.com), pull a model, and list it first in a route so hosted backends are only used when it fails:
 
 ```bash
 export BACKENDS='[
-  {"name":"local","base_url":"http://127.0.0.1:11434/v1","model":"qwen3-vl:8b","connect_timeout_s":2,"first_token_timeout_s":90,"timeout_s":180},
-  {"name":"hosted","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":60}
+  {"name":"local","kind":"local","base_url":"http://127.0.0.1:11434/v1","model":"qwen3-vl:8b","connect_timeout_s":2,"first_token_timeout_s":90,"timeout_s":180},
+  {"name":"hosted","kind":"hosted","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":60}
 ]'
+export ROUTES='{"local": ["local"], "default": ["local", "hosted"]}'
 ```
 
 - Give `first_token_timeout_s` room for loading the model on the first request.
@@ -97,7 +120,7 @@ pip install -r requirements-dev.txt
 pytest
 
 export GEMINI_API_KEY=...        # your provider key, never committed
-export BACKENDS='[{"name":"primary","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":15}]'
+export BACKENDS='[{"name":"primary","kind":"hosted","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":15}]'
 export GATEWAY_KEYS='{"sk-local":{"name":"demo","rpm":20,"daily_tokens":50000}}'
 uvicorn app.main:app_factory --factory --port 8080
 ```
@@ -110,8 +133,8 @@ Put a dead backend first. The demo page then shows attempt 1 failing and attempt
 
 ```bash
 export BACKENDS='[
-  {"name":"dead-primary","base_url":"http://127.0.0.1:9999/v1","model":"x","timeout_s":2},
-  {"name":"real","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":15}
+  {"name":"dead-primary","kind":"local","base_url":"http://127.0.0.1:9999/v1","model":"x","timeout_s":2},
+  {"name":"real","kind":"hosted","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":15}
 ]'
 ```
 
@@ -126,6 +149,8 @@ Not deployed yet. The `Dockerfile` builds the image; the planned host is Google 
 ## Design decisions
 
 - **No splicing of replies.** Switching backends mid-stream would join two models' answers, so fallback stops at the first token.
+- **Routes live in config, not code.** A new model or fallback chain is an environment change, so later backends (vLLM, a fine-tuned model) plug in without a code change.
+- **`X-TG-Route` only narrows a route.** A caller can keep a prompt off paid providers (`local`), but cannot reach a backend the route doesn't list.
 - **Ordered fallback, not load balancing.** The first backend is the preferred one (cheapest or fastest, e.g. a local GPU later). Others exist only for availability, so order is the simplest correct policy.
 - **No fallback on other 4xx.** A 400 or 401 means the request or credentials are wrong; retrying elsewhere wastes a call and hides the bug. Only timeouts, connection errors, 429 and 5xx indicate the *backend* is the problem.
 - **In-memory limits.** Sliding-window RPM and a daily token budget (counted from the upstream `usage` field, or estimated for incomplete streams) live in the process. This is correct only with a single instance. Scaling out means moving this state to Redis.

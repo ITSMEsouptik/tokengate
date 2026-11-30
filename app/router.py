@@ -1,4 +1,4 @@
-"""Routes a chat request through the configured backends in priority order.
+"""Sends a chat request through a route's backends in order (the chain comes from config).
 
 Fallback policy:
   - connection error, timeout, HTTP 429 or 5xx  -> try the next backend
@@ -87,16 +87,15 @@ def _json_object(resp: httpx.Response) -> dict | None:
 
 
 class Router:
-    def __init__(self, backends: list[BackendConfig], client: httpx.AsyncClient):
-        self.backends = backends
+    def __init__(self, client: httpx.AsyncClient):
         self.client = client
 
-    async def chat(self, payload: dict) -> RouteResult:
+    async def chat(self, payload: dict, chain: list[BackendConfig]) -> RouteResult:
         attempts: list[Attempt] = []
         last_error: dict = {"error": {"type": "no_backend", "message": "No backend available"}}
         last_status = 503
 
-        for backend in self.backends:
+        for backend in chain:
             started = time.perf_counter()
             data: dict | None = None
             try:
@@ -131,13 +130,13 @@ class Router:
 
         return RouteResult(last_status, last_error, None, attempts)
 
-    async def open_stream(self, payload: dict) -> RouteResult:
+    async def open_stream(self, payload: dict, chain: list[BackendConfig]) -> RouteResult:
         """Try backends until one produces a first token. On success `result.stream` is set."""
         attempts: list[Attempt] = []
         last_error: dict = {"error": {"type": "no_backend", "message": "No backend available"}}
         last_status = 503
 
-        for backend in self.backends:
+        for backend in chain:
             started = time.perf_counter()
             deadline = asyncio.get_running_loop().time() + backend.timeout_s
             first_limit = min(backend.first_token_timeout_s or backend.timeout_s, backend.timeout_s)

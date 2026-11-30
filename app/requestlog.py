@@ -47,10 +47,13 @@ class RequestLog:
     stream: bool = False
     key: str | None = None  # policy name, never the key itself
     model: str | None = None  # as requested by the client
+    route: str | None = None  # the route the model name picked
     status: int | None = None
     error: str | None = None  # the error "type" we returned, e.g. "rate_limited"
     backend: str | None = None
     fell_back: bool = False
+    route_used: str | None = None  # kind of backend that answered: local | hosted
+    fallback_reason: str | None = None  # outcome of the first backend when it was skipped
     attempts: list[dict] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
