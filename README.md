@@ -60,7 +60,7 @@ Optional fields per backend:
 
 ## Circuit breaker and queue depth
 
-Each backend has a circuit breaker. After `breaker_failures` failures in a row (timeout, connection error, 429, 5xx, unusable reply or stream), it opens: the backend is skipped at once, without waiting for another timeout. After `breaker_cooldown_s`, one trial call goes through; success closes the breaker, failure opens it again. A 4xx doesn't count: the backend answered, the request was wrong.
+Each backend has a circuit breaker. After `breaker_failures` failures in a row (timeout, connection error, 429, 5xx, unusable reply or stream), it opens: the backend is skipped at once, without waiting for another timeout. After `breaker_cooldown_s`, one trial call goes through; success closes the breaker, failure opens it again. A call that started before the breaker opened and fails afterwards changes nothing: it's old news, so it neither restarts the cooldown nor ends a trial. A 4xx doesn't count: the backend answered, the request was wrong.
 
 With `max_in_flight` set, a backend already handling that many calls is skipped too. That isn't counted as a failure: busy is not broken.
 
