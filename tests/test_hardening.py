@@ -136,8 +136,11 @@ async def test_stream_refused_for_budget_never_calls_a_backend(make_client):
     assert fake.calls == []
 
 
-async def test_untrusted_usage_numbers_count_as_zero(make_client):
-    weird = {**ok_body(), "usage": {"prompt_tokens": "lots", "completion_tokens": -5}}
+@pytest.mark.parametrize("prompt", ["lots", True, 10**30])
+async def test_untrusted_usage_numbers_count_as_zero(make_client, prompt):
+    # The non-streamed path shares token_count with the streamed one, but each path needs
+    # its own test: otherwise it could stop using the shared rule and no test would notice.
+    weird = {**ok_body(), "usage": {"prompt_tokens": prompt, "completion_tokens": -5}}
     client, _ = await make_client({"a": httpx.Response(200, json=weird)})
     r = await demo(client)
     assert r.status_code == 200
