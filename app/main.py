@@ -112,6 +112,7 @@ def create_app(
     ip_limiter = SlidingWindowLimiter()
     budget = DailyTokenBudget()
     chains = settings.chains()  # route name -> backends, TG_MODE already applied
+    configured = settings.chains(apply_mode=False)  # as written in ROUTES, for telling errors apart
     kind_of = {b.name: b.kind for b in settings.backends}
     state: dict = {"client": client}
 
@@ -157,13 +158,18 @@ def create_app(
         choice = (route_header or "auto").strip().lower()
         if choice not in ROUTE_CHOICES:
             return refuse(400, "invalid_request", "X-TG-Route must be auto, local or hosted")
-        if not chains[route]:
-            # TG_MODE removed every backend: a limit of this deployment, not the caller's mistake.
-            message = f"Route '{route}' has no backend when TG_MODE is {settings.mode}"
-            return refuse(503, "no_backend_for_route", message)
-        chain = [b for b in chains[route] if b.kind in ROUTE_CHOICES[choice]]
-        if not chain:
+        wanted = ROUTE_CHOICES[choice]
+        # Two different "nothing to try" cases. Check against the route as written first:
+        # asking for a kind the route never has is the caller's mistake on any deployment.
+        if not any(b.kind in wanted for b in configured[route]):
             return refuse(400, "route_not_allowed", f"Route '{route}' has no {choice} backend")
+        chain = [b for b in chains[route] if b.kind in wanted]
+        if not chain:
+            # The route has one, but TG_MODE removed it: a limit of this deployment (the same
+            # request works on the PC), not the caller's mistake.
+            kind = "" if choice == "auto" else f"{choice} "
+            message = f"Route '{route}' has no {kind}backend when TG_MODE is {settings.mode}"
+            return refuse(503, "no_backend_for_route", message)
         return None, chain
 
     def admit(policy: KeyPolicy, payload: dict) -> tuple[tuple[int, dict, dict] | None, dict, int]:

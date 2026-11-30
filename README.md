@@ -69,8 +69,8 @@ The request's `model` names a route; the route is a list of backends tried in or
 |---|---|
 | `model` is not a route (only when `ROUTES` is set) | `404 model_not_found` |
 | `X-TG-Route` is not one of the values above | `400 invalid_request` |
-| `X-TG-Route` leaves no backend (e.g. `hosted` on a local-only route) | `400 route_not_allowed` |
-| `TG_MODE=hosted-only` leaves the route with no backend | `503 no_backend_for_route` |
+| `X-TG-Route` asks for a kind the route never lists (e.g. `hosted` on a local-only route) | `400 route_not_allowed`, in any mode |
+| The route lists it, but `TG_MODE=hosted-only` removed it (e.g. `local` on a mixed route) | `503 no_backend_for_route`: the same request works on a `local-first` deployment |
 
 These are checked before the rate limit and the token budget, so a refused route costs nothing. The response says which kind of backend answered (`X-TG-Route-Used: local | hosted`) and, after a fallback, why the first one was skipped (`X-TG-Fallback-Reason`: `timeout`, `connect_error`, `bad_response`, `bad_stream` or `http_<code>`).
 

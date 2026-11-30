@@ -98,11 +98,12 @@ class Settings:
         if self.routes and self.default_route not in self.routes:
             raise ValueError(f"DEFAULT_ROUTE {self.default_route!r} is not in ROUTES")
 
-    def chains(self) -> dict[str, list[BackendConfig]]:
-        """Each route's backends in order, with TG_MODE applied. A chain may be empty."""
+    def chains(self, apply_mode: bool = True) -> dict[str, list[BackendConfig]]:
+        """Each route's backends in order, with TG_MODE applied unless apply_mode is False.
+        A chain may be empty."""
         by_name = {b.name: b for b in self.backends}
         routes = self.routes or {self.default_route: [b.name for b in self.backends]}
-        allowed = {"local-first": KINDS, "hosted-only": ("hosted",)}[self.mode]
+        allowed = {"local-first": KINDS, "hosted-only": ("hosted",)}[self.mode] if apply_mode else KINDS
         return {
             route: [by_name[n] for n in chain if by_name[n].kind in allowed]
             for route, chain in routes.items()
