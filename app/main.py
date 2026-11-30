@@ -20,7 +20,7 @@ from .config import KeyPolicy, Settings, load_settings
 from .limits import DailyTokenBudget, SlidingWindowLimiter
 from .requestlog import RequestLog, Sink, request_id, stdout_sink
 from .router import Router, RouteResult
-from .streaming import RelaySession
+from .streaming import RelaySession, token_count
 
 STATIC = Path(__file__).parent / "static"
 DEMO_MAX_TOKENS = 400
@@ -76,11 +76,6 @@ def _requested_model(payload: dict) -> str | None:
 def _positive_int(value) -> bool:
     # bool is a subclass of int in Python, so True would otherwise pass as 1.
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
-
-
-def _token_count(value) -> int:
-    """A usage number from the upstream. It is untrusted, so anything odd counts as 0."""
-    return value if _positive_int(value) else 0
 
 
 def client_ip(request: Request, hops: int) -> str:
@@ -210,8 +205,8 @@ def create_app(
         if result.status_code == 200:
             usage = result.body.get("usage")
             usage = usage if isinstance(usage, dict) else {}
-            prompt_t = _token_count(usage.get("prompt_tokens"))
-            completion_t = _token_count(usage.get("completion_tokens"))
+            prompt_t = token_count(usage.get("prompt_tokens"))
+            completion_t = token_count(usage.get("completion_tokens"))
             budget.settle(policy.name, reserved, prompt_t + completion_t)
             count_tokens(policy, result.backend, prompt_t, completion_t)
             log.prompt_tokens, log.completion_tokens = prompt_t, completion_t

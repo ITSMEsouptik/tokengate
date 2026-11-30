@@ -22,6 +22,13 @@ class StreamFailure(Exception):
     """The backend's stream is unusable: an error event, bad data, or an early end."""
 
 
+def token_count(value) -> int:
+    """A usage number from the upstream. It is untrusted, so anything odd counts as 0:
+    a string or dict would crash the int() call, and a negative count would refund budget."""
+    # bool is a subclass of int in Python, so True would otherwise pass as 1.
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
 def estimate_tokens(chars: int) -> int:
     """Rough rule of thumb (about 4 characters per token), used only when usage is missing."""
     return math.ceil(chars / 4)
@@ -150,8 +157,8 @@ class RelaySession:
             return
         self._settled = True
         usage = self.stream.usage or {}
-        prompt = int(usage.get("prompt_tokens") or 0)
-        completion = int(usage.get("completion_tokens") or 0)
+        prompt = token_count(usage.get("prompt_tokens"))
+        completion = token_count(usage.get("completion_tokens"))
         estimated = self.outcome != "completed" or not usage
         if estimated:
             # Some backends report running totals, so never go below what was reported.
