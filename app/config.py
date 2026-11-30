@@ -9,6 +9,9 @@ BACKENDS: JSON list. Each entry:
     connect_timeout_s      time allowed to open the connection (default 5)
     first_token_timeout_s  streaming: time allowed until the first token (default: timeout_s)
     extra_body             object merged into requests to this backend only
+    breaker_failures       failures in a row that open its circuit breaker (default 5)
+    breaker_cooldown_s     how long an open breaker skips it before one trial call (default 30)
+    max_in_flight          calls at once before it is skipped (default: no limit)
 Any OpenAI-compatible server works (vLLM, Ollama, Gemini's OpenAI endpoint, OpenAI).
 
 GATEWAY_KEYS: JSON object mapping API key -> policy:
@@ -52,6 +55,9 @@ class BackendConfig:
     first_token_timeout_s: float | None = None  # None: same as timeout_s
     extra_body: dict = field(default_factory=dict)
     kind: str = "hosted"  # required in BACKENDS; the default only serves code that builds configs
+    breaker_failures: int = 5
+    breaker_cooldown_s: float = 30.0
+    max_in_flight: int | None = None  # None: no limit
 
 
 @dataclass(frozen=True)
@@ -83,6 +89,10 @@ class Settings:
         for b in self.backends:
             if b.kind not in KINDS:
                 raise ValueError(f"backend {b.name}: kind must be one of {KINDS}, not {b.kind!r}")
+            if b.breaker_failures < 1 or b.breaker_cooldown_s <= 0:
+                raise ValueError(f"backend {b.name}: breaker_failures must be >= 1 and breaker_cooldown_s > 0")
+            if b.max_in_flight is not None and b.max_in_flight < 1:
+                raise ValueError(f"backend {b.name}: max_in_flight must be >= 1 (leave it out for no limit)")
         if self.mode not in MODES:
             raise ValueError(f"TG_MODE must be one of {MODES}, not {self.mode!r}")
         if self.mode == "hosted-only" and not any(b.kind == "hosted" for b in self.backends):
@@ -141,6 +151,9 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
                 first_token_timeout_s=None if first is None else float(first),
                 extra_body=extra,
                 kind=item["kind"],
+                breaker_failures=int(item.get("breaker_failures", 5)),
+                breaker_cooldown_s=float(item.get("breaker_cooldown_s", 30)),
+                max_in_flight=None if item.get("max_in_flight") is None else int(item["max_in_flight"]),
             )
         )
     return out

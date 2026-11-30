@@ -54,6 +54,17 @@ Optional fields per backend:
 | `first_token_timeout_s` | `timeout_s` | Streaming only: time until the first token. Never longer than `timeout_s` |
 | `timeout_s` | 20 | Total time for one call, including the whole stream |
 | `extra_body` | `{}` | JSON object merged into requests to this backend only. It cannot override `model` or `stream` |
+| `breaker_failures` | 5 | Failures in a row that open this backend's circuit breaker |
+| `breaker_cooldown_s` | 30 | How long an open breaker skips the backend before letting one trial call through |
+| `max_in_flight` | no limit | Calls at once; above it the backend is skipped (load shedding). A stream counts until it ends |
+
+## Circuit breaker and queue depth
+
+Each backend has a circuit breaker. After `breaker_failures` failures in a row (timeout, connection error, 429, 5xx, unusable reply or stream), it opens: the backend is skipped at once, without waiting for another timeout. After `breaker_cooldown_s`, one trial call goes through; success closes the breaker, failure opens it again. A 4xx doesn't count: the backend answered, the request was wrong.
+
+With `max_in_flight` set, a backend already handling that many calls is skipped too. That isn't counted as a failure: busy is not broken.
+
+A skipped backend shows up like any other attempt, with outcome `breaker_open` or `queue_full` and 0 ms, so it appears in `X-TG-Fallback-Reason`, the request log and `tokengate_backend_attempts_total`. If every backend in the route is skipped, the answer is `503 upstream_unavailable` with `Retry-After`: no backend was called, so try again later. Gauges: `tokengate_breaker_state` (0 closed, 1 open, 2 half-open) and `tokengate_in_flight`, per backend.
 
 ## Routes
 
@@ -72,7 +83,7 @@ The request's `model` names a route; the route is a list of backends tried in or
 | `X-TG-Route` asks for a kind the route never lists (e.g. `hosted` on a local-only route) | `400 route_not_allowed`, in any mode |
 | The route lists it, but `TG_MODE=hosted-only` removed it (e.g. `local` on a mixed route) | `503 no_backend_for_route`: the same request works on a `local-first` deployment |
 
-These are checked before the rate limit and the token budget, so a refused route costs nothing. The response says which kind of backend answered (`X-TG-Route-Used: local | hosted`) and, after a fallback, why the first one was skipped (`X-TG-Fallback-Reason`: `timeout`, `connect_error`, `bad_response`, `bad_stream` or `http_<code>`).
+These are checked before the rate limit and the token budget, so a refused route costs nothing. The response says which kind of backend answered (`X-TG-Route-Used: local | hosted`) and, after a fallback, why the first one was skipped (`X-TG-Fallback-Reason`: `timeout`, `connect_error`, `bad_response`, `bad_stream`, `http_<code>`, `breaker_open` or `queue_full`).
 
 ## Streaming
 
@@ -142,7 +153,7 @@ export BACKENDS='[
 
 Not deployed yet. The `Dockerfile` builds the image; the planned host is Google Cloud Run. Whatever the host:
 
-- Run exactly one instance: limits and budgets are held in memory.
+- Run exactly one instance: limits, budgets and circuit breakers are held in memory.
 - Keep provider keys and `GATEWAY_KEYS` in the host's secret store, never in the repo, and cap spend at the provider.
 - Set `TRUSTED_PROXY_HOPS` to the number of proxies in front of the gateway, or every demo visitor shares one per-IP limit.
 

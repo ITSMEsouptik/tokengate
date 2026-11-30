@@ -1,5 +1,5 @@
 """Prometheus metrics, exposed at /metrics."""
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 
 ATTEMPTS = Counter(
     "tokengate_backend_attempts_total",
@@ -40,6 +40,17 @@ STREAMS = Counter(
 ESTIMATED_USAGE = Counter(
     "tokengate_estimated_usage_total",
     "Streams charged from an estimate because the backend sent no usage",
+    ["backend"],
+)
+
+BREAKER_STATE = Gauge(
+    "tokengate_breaker_state",
+    "Circuit breaker per backend: 0 closed, 1 open, 2 half-open",
+    ["backend"],
+)
+IN_FLIGHT = Gauge(
+    "tokengate_in_flight",
+    "Calls to each backend in progress (a stream counts until it closes)",
     ["backend"],
 )
 
