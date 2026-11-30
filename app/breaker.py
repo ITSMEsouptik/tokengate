@@ -1,0 +1,105 @@
+"""Per-backend health: a circuit breaker and a count of calls in flight.
+
+Breaker states:
+  closed     calls go through; `failures_to_open` failures in a row open it
+  open       calls are skipped without waiting, until `cooldown_s` has passed
+  half_open  one trial call goes through; success closes, failure opens again
+
+In memory, like the limits: the gateway runs as one instance.
+"""
+from __future__ import annotations
+
+import math
+import time
+
+from . import metrics
+
+# Attempt outcomes that say the backend itself is unwell. The same ones trigger fallback,
+# except "http_4xx" other than 429: then the request is at fault and the backend answered.
+FAILURES = {"timeout", "connect_error", "bad_response", "bad_stream"}
+STATE_VALUE = {"closed": 0, "open": 1, "half_open": 2}  # for the Prometheus gauge
+
+
+def is_failure(outcome: str) -> bool:
+    if outcome in FAILURES:
+        return True
+    if outcome.startswith("http_"):
+        status = int(outcome.removeprefix("http_"))
+        return status == 429 or status >= 500
+    return False
+
+
+class BackendHealth:
+    def __init__(self, name: str, failures_to_open: int = 5, cooldown_s: float = 30.0,
+                 max_in_flight: int | None = None, clock=time.monotonic):
+        self.name = name
+        self.failures_to_open = failures_to_open
+        self.cooldown_s = cooldown_s
+        self.max_in_flight = max_in_flight
+        self.clock = clock
+        self.state = "closed"
+        self.failures = 0  # in a row
+        self.opened_at = 0.0
+        self.trial_running = False
+        self.in_flight = 0
+        self._set_state("closed")
+
+    def admit(self) -> tuple[str | None, bool]:
+        """Called before a call: (skip reason or None, is this the half-open trial?).
+
+        On None the call goes ahead and counts as in flight until release().
+        """
+        if self.state == "open" and self.clock() - self.opened_at >= self.cooldown_s:
+            self._set_state("half_open")
+            # A fresh trial slot. A flag left from an earlier half-open period (a late result
+            # closed the breaker while that trial still ran, then it opened again) would
+            # otherwise block this period's trial until the old call ends: up to its timeout.
+            self.trial_running = False
+        if self.state == "open" or (self.state == "half_open" and self.trial_running):
+            return "breaker_open", False
+        # A full queue is checked after the breaker: a busy backend is not a broken one,
+        # so it never counts as a failure below.
+        if self.max_in_flight is not None and self.in_flight >= self.max_in_flight:
+            return "queue_full", False
+        trial = self.state == "half_open"
+        self.trial_running = self.trial_running or trial  # only this call tests the backend
+        self.in_flight += 1
+        metrics.IN_FLIGHT.labels(self.name).set(self.in_flight)
+        return None, trial
+
+    def record(self, outcome: str, trial: bool = False) -> None:
+        """The call's verdict on the backend: "ok", an attempt outcome, or "cancelled".
+
+        `trial` comes from admit(). Only the trial's own result may end the trial: a slow
+        call admitted before the breaker opened can finish while a trial is running.
+        """
+        if trial:
+            self.trial_running = False
+        if outcome == "cancelled":
+            return  # says nothing about the backend; a cancelled trial frees the slot
+        if is_failure(outcome):
+            # Only a success resets the count, so during a trial it is still >= the limit
+            # and one failed trial opens the breaker again.
+            self.failures += 1
+            if self.failures >= self.failures_to_open:
+                self.opened_at = self.clock()
+                self._set_state("open")
+        else:
+            # Any answer, even a 4xx, shows the backend is up.
+            self.failures = 0
+            self._set_state("closed")
+
+    def release(self) -> None:
+        """Called when the call is over. For a stream that is when it closes, not the first token."""
+        self.in_flight -= 1
+        metrics.IN_FLIGHT.labels(self.name).set(self.in_flight)
+
+    def retry_after(self) -> int:
+        """Seconds until this backend may be tried again (at least 1)."""
+        if self.state == "open":
+            return max(1, math.ceil(self.cooldown_s - (self.clock() - self.opened_at)))
+        return 1
+
+    def _set_state(self, state: str) -> None:
+        self.state = state
+        metrics.BREAKER_STATE.labels(self.name).set(STATE_VALUE[state])

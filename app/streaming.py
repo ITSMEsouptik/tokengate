@@ -55,6 +55,20 @@ class UpstreamStream:
         self._finish_seen = False
         self._lines = response.aiter_lines()
         self._buffer: list[tuple[str, dict]] = []
+        # Set by the router once the stream is handed over: frees the backend's queue slot.
+        self.on_close: Callable[[], None] | None = None
+        self._closed = False
+
+    async def aclose(self) -> None:
+        """Close the upstream response and free the queue slot. Safe to call more than once."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self.response.aclose()
+        finally:
+            if self.on_close is not None:
+                self.on_close()
 
     async def _read(self) -> tuple[str, dict, bool] | None:
         """Next chunk as (raw data, parsed, carries a token); None when the stream is complete."""
@@ -177,4 +191,4 @@ class RelaySession:
 
     async def close(self) -> None:
         self.settle()
-        await self.stream.response.aclose()
+        await self.stream.aclose()

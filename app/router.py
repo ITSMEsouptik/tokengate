@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import metrics
+from .breaker import BackendHealth
 from .config import BackendConfig
 from .streaming import StreamFailure, UpstreamStream
 
@@ -36,6 +37,7 @@ class RouteResult:
     backend: str | None
     attempts: list[Attempt] = field(default_factory=list)
     stream: UpstreamStream | None = None  # set when a stream started; the caller must close it
+    retry_after: int | None = None  # set when every backend was skipped
 
     @property
     def fell_back(self) -> bool:
@@ -77,6 +79,14 @@ def _request_parts(backend: BackendConfig, payload: dict, stream: bool) -> dict:
     }
 
 
+def _all_skipped(attempts: list[Attempt], skipped: list[BackendHealth]) -> RouteResult:
+    # No backend was called, so 503 ("try later"), not 502; Retry-After says when the
+    # first skipped backend may be tried again.
+    message = "No backend available: every backend in the route is skipped (breaker open or queue full)"
+    body = {"error": {"type": "upstream_unavailable", "message": message}}
+    return RouteResult(503, body, None, attempts, retry_after=min(h.retry_after() for h in skipped))
+
+
 def _json_object(resp: httpx.Response) -> dict | None:
     """The response body if it is a JSON object, else None."""
     try:
@@ -87,15 +97,30 @@ def _json_object(resp: httpx.Response) -> dict | None:
 
 
 class Router:
-    def __init__(self, client: httpx.AsyncClient):
+    def __init__(self, client: httpx.AsyncClient, health: dict[str, BackendHealth]):
         self.client = client
+        self.health = health  # backend name -> breaker and in-flight count
+
+    def _skip(self, backend: BackendConfig, attempts: list[Attempt]) -> tuple[BackendHealth, str | None, bool]:
+        """Ask the backend's health whether to call it; a skip is recorded as an attempt."""
+        health = self.health[backend.name]
+        skip, trial = health.admit()
+        if skip:
+            attempts.append(Attempt(backend.name, skip, 0.0))
+            metrics.observe_attempt(backend.name, skip, None)
+        return health, skip, trial
 
     async def chat(self, payload: dict, chain: list[BackendConfig]) -> RouteResult:
         attempts: list[Attempt] = []
         last_error: dict = {"error": {"type": "no_backend", "message": "No backend available"}}
         last_status = 503
 
+        skipped: list[BackendHealth] = []
         for backend in chain:
+            health, skip, trial = self._skip(backend, attempts)
+            if skip:
+                skipped.append(health)
+                continue
             started = time.perf_counter()
             data: dict | None = None
             try:
@@ -105,6 +130,10 @@ class Router:
                 outcome, status = "timeout", 504
             except httpx.TransportError:
                 outcome, status = "connect_error", 502
+            except BaseException:  # cancelled: says nothing about the backend, but frees its slot
+                health.record("cancelled", trial)
+                health.release()
+                raise
             else:
                 status = resp.status_code
                 outcome = "ok" if status < 400 else f"http_{status}"
@@ -117,6 +146,8 @@ class Router:
             latency_ms = (time.perf_counter() - started) * 1000
             attempts.append(Attempt(backend.name, outcome, round(latency_ms, 1)))
             metrics.observe_attempt(backend.name, outcome, latency_ms)
+            health.record(outcome, trial)
+            health.release()
 
             if data is not None:  # set only when the reply is a usable JSON object
                 return RouteResult(200, data, backend.name, attempts)
@@ -128,6 +159,8 @@ class Router:
             last_status = 502 if status >= 500 else status
             last_error = _unavailable(backend.name, outcome)
 
+        if skipped and len(skipped) == len(attempts):
+            return _all_skipped(attempts, skipped)
         return RouteResult(last_status, last_error, None, attempts)
 
     async def open_stream(self, payload: dict, chain: list[BackendConfig]) -> RouteResult:
@@ -136,7 +169,12 @@ class Router:
         last_error: dict = {"error": {"type": "no_backend", "message": "No backend available"}}
         last_status = 503
 
+        skipped: list[BackendHealth] = []
         for backend in chain:
+            health, skip, trial = self._skip(backend, attempts)
+            if skip:
+                skipped.append(health)
+                continue
             started = time.perf_counter()
             deadline = asyncio.get_running_loop().time() + backend.timeout_s
             first_limit = min(backend.first_token_timeout_s or backend.timeout_s, backend.timeout_s)
@@ -162,8 +200,12 @@ class Router:
             except (StreamFailure, httpx.HTTPError):
                 outcome, status = "bad_stream", 502
             except BaseException:  # cancelled: don't leave the upstream connection open
-                if resp is not None:
-                    await resp.aclose()
+                health.record("cancelled", trial)
+                try:
+                    if resp is not None:
+                        await resp.aclose()
+                finally:
+                    health.release()
                 raise
 
             elapsed = time.perf_counter() - started
@@ -171,16 +213,24 @@ class Router:
             # No latency for streams here: LATENCY means a whole reply, FIRST_TOKEN covers this.
             metrics.observe_attempt(backend.name, outcome, None)
 
+            health.record(outcome, trial)
             if outcome == "ok":
                 metrics.FIRST_TOKEN.labels(backend.name).observe(elapsed)
+                assert stream is not None
+                stream.on_close = health.release  # the slot is held until the stream closes
                 return RouteResult(200, {}, backend.name, attempts, stream)
 
-            if resp is not None:
-                await resp.aclose()
+            try:
+                if resp is not None:
+                    await resp.aclose()
+            finally:
+                health.release()
             if error_body is not None:
                 return RouteResult(status, error_body, None, attempts)
 
             last_status = 502 if status >= 500 else status
             last_error = _unavailable(backend.name, outcome)
 
+        if skipped and len(skipped) == len(attempts):
+            return _all_skipped(attempts, skipped)
         return RouteResult(last_status, last_error, None, attempts)

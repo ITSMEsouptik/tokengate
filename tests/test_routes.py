@@ -132,6 +132,7 @@ async def test_hosted_only_mode_route_with_no_hosted_backend_is_503(make_client)
     client, fake = await routed(make_client, mode="hosted-only")
     r = await post(client, model="local")
     assert r.status_code == 503 and r.json()["error"]["type"] == "no_backend_for_route"
+    assert r.json()["error"]["message"] == "Route 'local' has no backend when TG_MODE is hosted-only"
     assert fake.calls == []
 
 

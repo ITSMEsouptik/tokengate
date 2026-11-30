@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from . import metrics
+from .breaker import BackendHealth
 from .config import KINDS, BackendConfig, KeyPolicy, Settings, load_settings
 from .limits import DailyTokenBudget, SlidingWindowLimiter
 from .requestlog import RequestLog, Sink, request_id, stdout_sink
@@ -114,6 +115,10 @@ def create_app(
     chains = settings.chains()  # route name -> backends, TG_MODE already applied
     configured = settings.chains(apply_mode=False)  # as written in ROUTES, for telling errors apart
     kind_of = {b.name: b.kind for b in settings.backends}
+    health = {
+        b.name: BackendHealth(b.name, b.breaker_failures, b.breaker_cooldown_s, b.max_in_flight)
+        for b in settings.backends
+    }
     state: dict = {"client": client}
 
     @asynccontextmanager
@@ -121,7 +126,7 @@ def create_app(
         owns_client = state["client"] is None
         if owns_client:
             state["client"] = httpx.AsyncClient()
-        state["router"] = Router(state["client"])
+        state["router"] = Router(state["client"], health)
         yield
         if owns_client:
             await state["client"].aclose()
@@ -281,6 +286,8 @@ def create_app(
             "total_ms": total_ms,
             "tokens_remaining_today": budget.remaining(policy.name, policy.daily_tokens),
         }
+        if result.retry_after is not None:
+            info["retry_after"] = result.retry_after
         return result.status_code, result.body, info
 
     async def serve_stream(
@@ -310,7 +317,8 @@ def create_app(
         log_route(log, result)
         if result.stream is None:
             budget.release(policy.name, reserved)  # no backend started, nothing to charge
-            return JSONResponse(result.body, status_code=result.status_code)
+            retry = {"Retry-After": str(result.retry_after)} if result.retry_after is not None else None
+            return JSONResponse(result.body, status_code=result.status_code, headers=retry)
 
         backend = result.backend
         log.ttft_ms = log.elapsed_ms()
