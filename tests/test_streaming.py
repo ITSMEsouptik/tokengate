@@ -8,6 +8,7 @@ from prometheus_client import REGISTRY
 
 from app.config import load_settings
 from app.main import create_app
+from app.streaming import MAX_TOKEN_COUNT, token_count
 from tests.conftest import KEY, FakeBackends, make_settings, ok_body
 
 AUTH = {"Authorization": f"Bearer {KEY}"}
@@ -213,12 +214,13 @@ async def test_missing_usage_is_estimated_and_spends_the_budget(make_client):
     assert r.status_code == 429 and r.json()["error"]["type"] == "budget_exhausted"
 
 
-@pytest.mark.parametrize("odd", ["lots", {"n": 1}, -500])
+@pytest.mark.parametrize("odd", ["lots", {"n": 1}, -500, True, 10**30])
 async def test_odd_usage_numbers_still_end_the_stream_and_release_the_hold(make_client, odd):
-    # Usage is untrusted upstream data. A bad value used to raise inside settle: no [DONE],
-    # no log line, and the hold of 22 leaked, so the second request got 429.
-    # A negative count must not refund budget either; odd values count as 0, as in the
-    # non-streamed path.
+    # Usage is untrusted upstream data. A string or dict used to raise inside settle: no
+    # [DONE], no log line, and the hold of 22 leaked, so the second request got 429.
+    # A negative count crashed the token metric, and could cancel out real usage in the
+    # same reply. True is an int in Python and must not count as 1, and an absurd count
+    # must not use up the day's budget. All count as 0, as in the non-streamed path.
     usage = {"choices": [], "usage": {"prompt_tokens": odd, "completion_tokens": 2}}
     lines = []
     client, _ = await make_client(
@@ -229,8 +231,15 @@ async def test_odd_usage_numbers_still_end_the_stream_and_release_the_hold(make_
         r = await post(client, body)
         assert r.status_code == 200 and events(r)[-1] == "[DONE]"
     assert len(lines) == 2
+    assert [json.loads(line)["prompt_tokens"] for line in lines] == [0, 0]
     r = await post(client, {**BODY, "max_tokens": 40})
     assert r.status_code == 429 and "36 tokens left" in r.json()["error"]["message"]
+
+
+def test_token_count_accepts_up_to_the_ceiling():
+    assert token_count(MAX_TOKEN_COUNT) == MAX_TOKEN_COUNT
+    assert token_count(MAX_TOKEN_COUNT + 1) == 0
+    assert token_count(1) == 1 and token_count(0) == 0
 
 
 # ---- budget reservation --------------------------------------------------------
