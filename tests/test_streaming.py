@@ -361,9 +361,10 @@ async def test_extra_body_goes_to_its_backend_only(make_client):
 
 
 def test_timeout_and_extra_body_settings_are_parsed(monkeypatch):
-    backend = {"name": "local", "base_url": "http://x/v1", "model": "m", "timeout_s": 300,
+    backend = {"name": "local", "kind": "local", "base_url": "http://x/v1", "model": "m", "timeout_s": 300,
                "connect_timeout_s": 1, "first_token_timeout_s": 90, "extra_body": {"k": 1}}
-    monkeypatch.setenv("BACKENDS", json.dumps([backend, {"name": "h", "base_url": "http://y", "model": "m"}]))
+    hosted = {"name": "h", "kind": "hosted", "base_url": "http://y", "model": "m"}
+    monkeypatch.setenv("BACKENDS", json.dumps([backend, hosted]))
     monkeypatch.setenv("GATEWAY_KEYS", '{"k":{"name":"demo"}}')
     local, hosted = load_settings().backends
     assert (local.timeout_s, local.connect_timeout_s, local.first_token_timeout_s) == (300, 1, 90)

@@ -1,8 +1,9 @@
 """Configuration, read once from environment variables.
 
-BACKENDS: JSON list, tried in order. Each entry:
-  {"name": "gemini", "base_url": "https://.../v1beta/openai", "model": "gemini-2.5-flash",
-   "api_key_env": "GEMINI_API_KEY", "timeout_s": 20}
+BACKENDS: JSON list. Each entry:
+  {"name": "gemini", "kind": "hosted", "base_url": "https://.../v1beta/openai",
+   "model": "gemini-2.5-flash", "api_key_env": "GEMINI_API_KEY", "timeout_s": 20}
+  kind (required): "local" (runs on our own machine) or "hosted" (a paid provider).
   Optional per backend:
     timeout_s              total time allowed for one call, streamed or not (default 20)
     connect_timeout_s      time allowed to open the connection (default 5)
@@ -12,6 +13,16 @@ Any OpenAI-compatible server works (vLLM, Ollama, Gemini's OpenAI endpoint, Open
 
 GATEWAY_KEYS: JSON object mapping API key -> policy:
   {"sk-demo-123": {"name": "demo", "rpm": 10, "daily_tokens": 20000}}
+
+ROUTES: JSON object mapping a model name to its fallback chain of backend names:
+  {"local": ["ollama"], "article": ["ollama", "claude"]}
+  A request's "model" picks the route; an unknown name gets 404. When ROUTES is not
+  set, every request uses all BACKENDS in order, whatever model it names.
+
+DEFAULT_ROUTE: the route for requests that name no model (default "default").
+
+TG_MODE: "local-first" (default) or "hosted-only", which drops local backends from
+  every route, for deployments with no local model (the cloud worker).
 
 DEMO_KEY_NAME: name of the policy the public demo page uses (default "demo").
 
@@ -26,6 +37,9 @@ import json
 import os
 from dataclasses import dataclass, field
 
+KINDS = ("local", "hosted")
+MODES = ("local-first", "hosted-only")
+
 
 @dataclass(frozen=True)
 class BackendConfig:
@@ -37,6 +51,7 @@ class BackendConfig:
     connect_timeout_s: float = 5.0
     first_token_timeout_s: float | None = None  # None: same as timeout_s
     extra_body: dict = field(default_factory=dict)
+    kind: str = "hosted"  # required in BACKENDS; the default only serves code that builds configs
 
 
 @dataclass(frozen=True)
@@ -55,7 +70,43 @@ class Settings:
     max_prompt_chars: int = 4_000
     trusted_proxy_hops: int = 0
     default_max_tokens: int = 1_024
+    routes: dict[str, list[str]] = field(default_factory=dict)  # empty: one route, all backends
+    default_route: str = "default"
+    mode: str = "local-first"
     extra: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # Checked here, not per request, so a bad config stops the gateway at startup.
+        names = [b.name for b in self.backends]
+        if len(set(names)) != len(names):
+            raise ValueError(f"duplicate backend names in BACKENDS: {names}")
+        for b in self.backends:
+            if b.kind not in KINDS:
+                raise ValueError(f"backend {b.name}: kind must be one of {KINDS}, not {b.kind!r}")
+        if self.mode not in MODES:
+            raise ValueError(f"TG_MODE must be one of {MODES}, not {self.mode!r}")
+        if self.mode == "hosted-only" and not any(b.kind == "hosted" for b in self.backends):
+            raise ValueError("TG_MODE is hosted-only but there is no hosted backend")
+        for route, chain in self.routes.items():
+            if not chain:
+                raise ValueError(f"route {route!r} is empty")
+            if len(set(chain)) != len(chain):
+                raise ValueError(f"route {route!r} lists a backend twice")
+            unknown = [n for n in chain if n not in names]
+            if unknown:
+                raise ValueError(f"route {route!r} names unknown backend(s) {unknown}")
+        if self.routes and self.default_route not in self.routes:
+            raise ValueError(f"DEFAULT_ROUTE {self.default_route!r} is not in ROUTES")
+
+    def chains(self) -> dict[str, list[BackendConfig]]:
+        """Each route's backends in order, with TG_MODE applied. A chain may be empty."""
+        by_name = {b.name: b for b in self.backends}
+        routes = self.routes or {self.default_route: [b.name for b in self.backends]}
+        allowed = {"local-first": KINDS, "hosted-only": ("hosted",)}[self.mode]
+        return {
+            route: [by_name[n] for n in chain if by_name[n].kind in allowed]
+            for route, chain in routes.items()
+        }
 
     def key_for_policy(self, policy_name: str) -> str | None:
         for key, policy in self.keys.items():
@@ -75,6 +126,9 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
         if not isinstance(extra, dict):
             raise ValueError(f"backend {item.get('name')}: extra_body must be a JSON object")
         first = item.get("first_token_timeout_s")
+        if "kind" not in item:
+            # No default: a forgotten kind would silently treat a local model as hosted.
+            raise ValueError(f"backend {item.get('name')}: kind is required (one of {KINDS})")
         out.append(
             BackendConfig(
                 name=item["name"],
@@ -85,6 +139,7 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
                 connect_timeout_s=float(item.get("connect_timeout_s", 5)),
                 first_token_timeout_s=None if first is None else float(first),
                 extra_body=extra,
+                kind=item["kind"],
             )
         )
     return out
@@ -104,6 +159,17 @@ def _parse_keys(raw: str) -> dict[str, KeyPolicy]:
     }
 
 
+def _parse_routes(raw: str | None) -> dict[str, list[str]]:
+    if not raw:
+        return {}
+    items = json.loads(raw)
+    if not isinstance(items, dict) or not all(
+        isinstance(chain, list) and all(isinstance(n, str) for n in chain) for chain in items.values()
+    ):
+        raise ValueError("ROUTES must be a JSON object mapping a model name to a list of backend names")
+    return items
+
+
 def load_settings() -> Settings:
     backends = os.environ.get("BACKENDS")
     keys = os.environ.get("GATEWAY_KEYS")
@@ -118,4 +184,7 @@ def load_settings() -> Settings:
         max_prompt_chars=int(os.environ.get("MAX_PROMPT_CHARS", "4000")),
         trusted_proxy_hops=int(os.environ.get("TRUSTED_PROXY_HOPS", "0")),
         default_max_tokens=int(os.environ.get("DEFAULT_MAX_TOKENS", "1024")),
+        routes=_parse_routes(os.environ.get("ROUTES")),
+        default_route=os.environ.get("DEFAULT_ROUTE", "default"),
+        mode=os.environ.get("TG_MODE", "local-first"),
     )

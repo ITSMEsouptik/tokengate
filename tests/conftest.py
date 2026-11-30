@@ -57,15 +57,19 @@ class SlowBackends(FakeBackends):
 
 
 def make_settings(names=("a", "b"), rpm=100, daily_tokens=10_000, demo_ip_rpm=5,
-                  trusted_proxy_hops=0, default_max_tokens=1024, options=None):
+                  trusted_proxy_hops=0, default_max_tokens=1024, options=None,
+                  kinds=None, routes=None, default_route="default", mode="local-first"):
     options = options or {}  # per-backend overrides of BackendConfig fields
+    kinds = kinds or {}  # backend name -> "local" | "hosted"; unlisted backends are hosted
     backends = [
-        BackendConfig(n, f"http://{n}.test/v1", f"model-{n}", None, **{"timeout_s": 5, **options.get(n, {})})
+        BackendConfig(n, f"http://{n}.test/v1", f"model-{n}", None,
+                      **{"timeout_s": 5, "kind": kinds.get(n, "hosted"), **options.get(n, {})})
         for n in names
     ]
     keys = {KEY: KeyPolicy("demo", rpm=rpm, daily_tokens=daily_tokens)}
     return Settings(backends=backends, keys=keys, demo_ip_rpm=demo_ip_rpm,
-                    trusted_proxy_hops=trusted_proxy_hops, default_max_tokens=default_max_tokens)
+                    trusted_proxy_hops=trusted_proxy_hops, default_max_tokens=default_max_tokens,
+                    routes=routes or {}, default_route=default_route, mode=mode)
 
 
 @pytest_asyncio.fixture
