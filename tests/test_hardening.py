@@ -105,6 +105,37 @@ async def test_reservation_released_when_all_backends_fail(make_client):
     assert len(fake.calls) == 2
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_reservation_released_when_the_client_cancels_before_a_reply(make_client, stream):
+    # The client goes away while the first backend call is still waiting. The hold of
+    # 2 + 90 = 92 must be released, or the next request (needing 92 of 100) gets 429.
+    # Cancellation is a BaseException, not an Exception: an `except Exception` would miss it.
+    started = asyncio.Event()
+
+    async def first_call_hangs(request):
+        if not started.is_set():
+            started.set()
+            await asyncio.Event().wait()  # never answers
+        return httpx.Response(200, json=ok_body())
+
+    client, fake = await make_client({"a": first_call_hangs}, daily_tokens=100)
+    body = {**BODY, "max_tokens": 90}
+    task = asyncio.create_task(post(client, {**body, "stream": stream}))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (await post(client, body)).status_code == 200
+    assert len(fake.calls) == 2
+
+
+async def test_stream_refused_for_budget_never_calls_a_backend(make_client):
+    client, fake = await make_client({"a": 200}, daily_tokens=50)
+    r = await post(client, {**BODY, "stream": True, "max_tokens": 90})
+    assert r.status_code == 429 and r.json()["error"]["type"] == "budget_exhausted"
+    assert fake.calls == []
+
+
 async def test_untrusted_usage_numbers_count_as_zero(make_client):
     weird = {**ok_body(), "usage": {"prompt_tokens": "lots", "completion_tokens": -5}}
     client, _ = await make_client({"a": httpx.Response(200, json=weird)})
