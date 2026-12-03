@@ -27,7 +27,8 @@ def usage_of(fixture: dict) -> dict:
 
 # ---- Ollama (qwen3-vl:8b) ----------------------------------------------------------
 
-@pytest.mark.parametrize("scenario", ["plain", "stream", "tool_call", "tiny_stream"])
+# plain, stream and tiny_stream hold no answer (only reasoning): tests/test_empty_reply.py.
+@pytest.mark.parametrize("scenario", ["tool_call"])
 async def test_ollama_reply_is_relayed_and_charged_from_its_real_usage(make_client, scenario):
     f = load_fixture("ollama", scenario)
     lines = []
@@ -137,18 +138,6 @@ async def test_today_rejected_gateway_key_reaches_the_caller_as_401(make_client,
     client, fake = await make_client({"a": recorded(target, "bad_key"), "b": 200})
     r = await post(client, load_fixture(target, "bad_key")["request"])
     assert r.status_code == 401 and fake.calls == ["a.test"]
-
-
-async def test_today_opus_empty_stream_is_relayed_as_success(make_client):
-    # LIMITS L-073, now on Claude too: with max_tokens 5, Opus finished on `length` without
-    # one content token. Owner decision 2026-12-03: "finished, no content" is a failure.
-    f = load_fixture("claude-opus", "tiny_stream")
-    client, fake = await make_client({"a": recorded("claude-opus", "tiny_stream"), "b": 200})
-    r = await post(client, f["request"])
-    assert r.status_code == 200 and fake.calls == ["a.test"]
-    assert events(r)[-1] == "[DONE]"
-    assert not any(c.get("choices") and c["choices"][0].get("delta", {}).get("content")
-                   for c in (json.loads(e) for e in events(r)[:-1]))
 
 
 @pytest.mark.parametrize("target", CLAUDE)

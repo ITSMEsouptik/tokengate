@@ -15,11 +15,26 @@ import httpx
 
 # A delta carrying any of these means the model has started answering.
 TOKEN_FIELDS = ("content", "reasoning", "reasoning_content", "refusal", "tool_calls", "function_call")
+# Of those, the ones that are an answer. Reasoning alone is not: a reply that thinks until
+# max_tokens and stops has given the caller nothing to use (LIMITS L-073).
+ANSWER_FIELDS = ("content", "refusal", "tool_calls", "function_call")
 DONE = "[DONE]"
 
 
 class StreamFailure(Exception):
     """The backend's stream is unusable: an error event, bad data, or an early end."""
+
+
+def is_answer(name: str, value) -> bool:
+    """Whether one field of a message or delta carries part of an answer."""
+    if name not in ANSWER_FIELDS or not value:
+        return False
+    return bool(value.strip()) if isinstance(value, str) else True
+
+
+def empty_reply_message(backend: str, finish_reason) -> str:
+    return (f"Backend '{backend}' finished without an answer (finish_reason: {finish_reason}). "
+            "A small max_tokens, or a model that spends it all on reasoning, causes this.")
 
 
 # No real reply comes near this; it only stops an absurd count from using up a day's budget.
@@ -53,6 +68,8 @@ class UpstreamStream:
         self.token_chunks = 0
         self.done = False
         self._finish_seen = False
+        self.finish_reason: str | None = None
+        self.answered = False  # any content, refusal or tool call, not just reasoning
         self._lines = response.aiter_lines()
         self._buffer: list[tuple[str, dict]] = []
         # Set by the router once the stream is handed over: frees the backend's queue slot.
@@ -104,6 +121,7 @@ class UpstreamStream:
                 continue
             if choice.get("finish_reason"):
                 self._finish_seen = True
+                self.finish_reason = choice["finish_reason"]
             delta = choice.get("delta") or {}
             if not isinstance(delta, dict):
                 raise StreamFailure("malformed event")
@@ -111,6 +129,7 @@ class UpstreamStream:
                 value = delta.get(name)
                 if value:
                     has_token = True
+                    self.answered = self.answered or is_answer(name, value)
                     self.output_chars += len(value if isinstance(value, str) else json.dumps(value))
         self.token_chunks += has_token
         return has_token
@@ -159,6 +178,10 @@ class RelaySession:
                 if not self.client_wants_usage and chunk.get("usage") and not chunk.get("choices"):
                     continue
                 yield f"data: {data}\n\n"
+            if not self.stream.answered:
+                # Only reasoning arrived. Too late to fall back: the client has part of it.
+                yield self._fail("empty_reply", empty_reply_message(self.stream.backend, self.stream.finish_reason))
+                return
             self.outcome = "completed"
             self.settle()  # before [DONE], so the client's next request sees the new budget
             yield f"data: {DONE}\n\n"
@@ -167,11 +190,11 @@ class RelaySession:
         except (StreamFailure, httpx.HTTPError):
             yield self._fail("upstream_error")
 
-    def _fail(self, outcome: str) -> str:
+    def _fail(self, outcome: str, message: str | None = None) -> str:
         """Too late to fall back: tell the client inside the stream, and send no [DONE]."""
         self.outcome = outcome
         self.settle()
-        error = {"type": outcome, "message": f"Backend '{self.stream.backend}' failed mid-stream"}
+        error = {"type": outcome, "message": message or f"Backend '{self.stream.backend}' failed mid-stream"}
         return f"data: {json.dumps({'error': error})}\n\n"
 
     def settle(self) -> None:
@@ -182,7 +205,8 @@ class RelaySession:
         usage = self.stream.usage or {}
         prompt = token_count(usage.get("prompt_tokens"))
         completion = token_count(usage.get("completion_tokens"))
-        estimated = self.outcome != "completed" or not usage
+        # An empty reply still ran to its end, so its reported usage is the real cost.
+        estimated = self.outcome not in ("completed", "empty_reply") or not usage
         if estimated:
             # Some backends report running totals, so never go below what was reported.
             prompt = max(prompt, estimate_tokens(self.prompt_chars))
