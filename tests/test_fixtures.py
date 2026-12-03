@@ -120,8 +120,9 @@ async def test_claude_tool_call_reaches_the_caller_unchanged(make_client, target
 # Today's behaviour for the three problems step 3 found. Each fix changes the matching test.
 
 @pytest.mark.parametrize("target", CLAUDE)
-async def test_today_claude_temperature_400_is_relayed_without_fallback(make_client, target):
-    # LIMITS L-070. Owner decision 2026-12-03: the gateway rejects `temperature` itself.
+async def test_claude_temperature_400_is_relayed_when_drop_params_is_not_configured(make_client, target):
+    # LIMITS L-070. Configure `drop_params: ["temperature", "top_p"]` on Claude backends
+    # (tests/test_drop_params.py); without it, Claude's 400 reaches the caller, no fallback.
     f = load_fixture(target, "temperature")
     client, fake = await make_client({"a": recorded(target, "temperature"), "b": 200})
     r = await post(client, f["request"])

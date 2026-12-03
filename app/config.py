@@ -58,6 +58,9 @@ class BackendConfig:
     breaker_failures: int = 5
     breaker_cooldown_s: float = 30.0
     max_in_flight: int | None = None  # None: no limit
+    # Request fields this backend refuses (e.g. Claude 5.5 answers 400 to `temperature`).
+    # Removed from the request sent to this backend only; the caller is told in a header.
+    drop_params: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -154,9 +157,23 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
                 breaker_failures=int(item.get("breaker_failures", 5)),
                 breaker_cooldown_s=float(item.get("breaker_cooldown_s", 30)),
                 max_in_flight=None if item.get("max_in_flight") is None else int(item["max_in_flight"]),
+                drop_params=_parse_drop_params(item),
             )
         )
     return out
+
+
+# The gateway sets or needs these itself; dropping one would break every call to the backend.
+NEVER_DROPPED = ("model", "messages", "stream")
+
+
+def _parse_drop_params(item: dict) -> tuple[str, ...]:
+    value = item.get("drop_params", [])
+    if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+        raise ValueError(f"backend {item.get('name')}: drop_params must be a JSON list of field names")
+    if bad := [p for p in value if p in NEVER_DROPPED]:
+        raise ValueError(f"backend {item.get('name')}: drop_params cannot include {bad}")
+    return tuple(value)
 
 
 def _parse_keys(raw: str) -> dict[str, KeyPolicy]:

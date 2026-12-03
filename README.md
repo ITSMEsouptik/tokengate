@@ -23,7 +23,7 @@ flowchart LR
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. `model` picks the route; optional `X-TG-Route` header (see [Routes](#routes)). Adds `X-TokenGate-Backend`, `X-TokenGate-Fallback`, `X-TG-Route-Used` and, after a fallback, `X-TG-Fallback-Reason`. |
+| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. `model` picks the route; optional `X-TG-Route` header (see [Routes](#routes)). Adds `X-TokenGate-Backend`, `X-TokenGate-Fallback`, `X-TG-Route-Used`, after a fallback `X-TG-Fallback-Reason`, and `X-TG-Dropped-Params` when the backend that answered didn't receive some of your fields (see `drop_params`). |
 | `POST /demo/chat` | Used by the demo page. Body `{"prompt": "..."}`. Uses the `demo` key policy server-side, per-IP limit, `max_tokens` capped at 400. Response includes a `gateway` object: backend, every attempt with outcome and latency, total ms, tokens left today. |
 | `GET /` | Demo page |
 | `GET /metrics` | Prometheus metrics |
@@ -54,6 +54,7 @@ Optional fields per backend:
 | `first_token_timeout_s` | `timeout_s` | Streaming only: time until the first token. Never longer than `timeout_s` |
 | `timeout_s` | 20 | Total time for one call, including the whole stream |
 | `extra_body` | `{}` | JSON object merged into requests to this backend only. It cannot override `model` or `stream` |
+| `drop_params` | `[]` | Request fields this backend refuses, removed from what it is sent, e.g. `["temperature", "top_p"]` for Claude 5.5 models, which answer `400` to `temperature`. Other backends in the route still get them. `model`, `messages` and `stream` can't be listed |
 | `breaker_failures` | 5 | Failures in a row that open this backend's circuit breaker |
 | `breaker_cooldown_s` | 30 | How long an open breaker skips the backend before letting one trial call through |
 | `max_in_flight` | no limit | Calls at once; above it the backend is skipped (load shedding). A stream counts until it ends |

@@ -61,6 +61,9 @@ def _gateway_headers(info: dict) -> dict:
         headers["X-TG-Route-Used"] = info["route_used"]
         if info.get("fallback_reason"):
             headers["X-TG-Fallback-Reason"] = info["fallback_reason"]
+        if info.get("dropped_params"):
+            # Silent changes to a request are surprises; say what the backend never saw.
+            headers["X-TG-Dropped-Params"] = ", ".join(info["dropped_params"])
     if "retry_after" in info:
         headers["Retry-After"] = str(info["retry_after"])
     return headers
@@ -230,6 +233,7 @@ def create_app(
         return {
             "route_used": kind_of.get(result.backend) if result.backend else None,
             "fallback_reason": result.attempts[0].outcome if result.fell_back else None,
+            "dropped_params": result.dropped_params or None,
         }
 
     def log_route(log: RequestLog, result: RouteResult) -> None:
@@ -237,6 +241,7 @@ def create_app(
         log.attempts = [a.__dict__ for a in result.attempts]
         facts = route_facts(result)
         log.route_used, log.fallback_reason = facts["route_used"], facts["fallback_reason"]
+        log.dropped_params = facts["dropped_params"]
 
     async def serve(
         policy: KeyPolicy, payload: dict, log: RequestLog, route_header: str | None = None
