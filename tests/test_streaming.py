@@ -162,7 +162,7 @@ async def test_first_token_limit_does_not_apply_after_the_first_token(make_clien
     assert text_of(r) == "ab" and events(r)[-1] == "[DONE]"
 
 
-@pytest.mark.parametrize("status", [400, 401, 404])
+@pytest.mark.parametrize("status", [400, 404, 422])
 async def test_stream_client_error_is_returned_without_fallback(make_client, status):
     client, fake = await make_client({"a": status, "b": sse(*GOOD)})
     r = await post(client)

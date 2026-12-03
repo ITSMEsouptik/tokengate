@@ -61,7 +61,7 @@ Optional fields per backend:
 
 ## Circuit breaker and queue depth
 
-Each backend has a circuit breaker. After `breaker_failures` failures in a row (timeout, connection error, 429, 5xx, unusable reply or stream), it opens: the backend is skipped at once, without waiting for another timeout. After `breaker_cooldown_s`, one trial call goes through; success closes the breaker, failure opens it again. A call that started before the breaker opened and fails afterwards changes nothing: it's old news, so it neither restarts the cooldown nor ends a trial. A 4xx doesn't count: the backend answered, the request was wrong.
+Each backend has a circuit breaker. After `breaker_failures` failures in a row (timeout, connection error, 429, 5xx, provider key refused, unusable reply or stream), it opens: the backend is skipped at once, without waiting for another timeout. After `breaker_cooldown_s`, one trial call goes through; success closes the breaker, failure opens it again. A call that started before the breaker opened and fails afterwards changes nothing: it's old news, so it neither restarts the cooldown nor ends a trial. A 4xx doesn't count: the backend answered, the request was wrong.
 
 With `max_in_flight` set, a backend already handling that many calls is skipped too. That isn't counted as a failure: busy is not broken.
 
@@ -84,7 +84,7 @@ The request's `model` names a route; the route is a list of backends tried in or
 | `X-TG-Route` asks for a kind the route never lists (e.g. `hosted` on a local-only route) | `400 route_not_allowed`, in any mode |
 | The route lists it, but `TG_MODE=hosted-only` removed it (e.g. `local` on a mixed route) | `503 no_backend_for_route`: the same request works on a `local-first` deployment |
 
-These are checked before the rate limit and the token budget, so a refused route costs nothing. The response says which kind of backend answered (`X-TG-Route-Used: local | hosted`) and, after a fallback, why the first one was skipped (`X-TG-Fallback-Reason`: `timeout`, `connect_error`, `bad_response`, `bad_stream`, `empty_reply`, `http_<code>`, `breaker_open` or `queue_full`).
+These are checked before the rate limit and the token budget, so a refused route costs nothing. The response says which kind of backend answered (`X-TG-Route-Used: local | hosted`) and, after a fallback, why the first one was skipped (`X-TG-Fallback-Reason`: `timeout`, `connect_error`, `bad_response`, `bad_stream`, `auth_rejected`, `empty_reply`, `http_<code>`, `breaker_open` or `queue_full`).
 
 ## Streaming
 
@@ -165,7 +165,8 @@ Not deployed yet. The `Dockerfile` builds the image; the planned host is Google 
 - **Routes live in config, not code.** A new model or fallback chain is an environment change, so later backends (vLLM, a fine-tuned model) plug in without a code change.
 - **`X-TG-Route` only narrows a route.** A caller can keep a prompt off paid providers (`local`), but cannot reach a backend the route doesn't list.
 - **Ordered fallback, not load balancing.** The first backend is the preferred one (cheapest or fastest, e.g. a local GPU later). Others exist only for availability, so order is the simplest correct policy.
-- **No fallback on other 4xx.** A 400 or 401 means the request or credentials are wrong; retrying elsewhere wastes a call and hides the bug. Only timeouts, connection errors, 429 and 5xx indicate the *backend* is the problem.
+- **No fallback on other 4xx.** A 400 means the request is wrong; retrying elsewhere wastes a call and hides the bug. Timeouts, connection errors, 429 and 5xx indicate the *backend* is the problem.
+- **A backend refusing our own key (401 or 403) falls back.** That key is the gateway's configuration, not the caller's, so the caller never sees the provider's 401. The attempt shows as `auth_rejected` and counts toward the circuit breaker, because a wrong key never fixes itself. If no backend is left: `502 gateway_misconfigured`.
 - **In-memory limits.** Sliding-window RPM and a daily token budget (counted from the upstream `usage` field, or estimated for incomplete streams) live in the process. This is correct only with a single instance. Scaling out means moving this state to Redis.
 - **Demo key stays server-side.** The browser calls `/demo/chat`; the gateway applies the demo policy itself, so no API key ships to the client. Abuse is bounded by the per-IP limit, the per-key RPM and the daily token budget.
 - **Constant-time key comparison** (`hmac.compare_digest`) when checking the bearer key.
@@ -177,7 +178,6 @@ Not deployed yet. The `Dockerfile` builds the image; the planned host is Google 
 - Single instance only (in-memory limits, lost on restart).
 - Requests, streamed or not, reserve an *estimate* of the prompt (4 chars per token) plus the completion cap, so real usage can overshoot the budget slightly.
 - A local GPU backend is not part of any public demo.
-- An upstream 401 (bad provider key) is passed back to the caller as 401, which can look like a gateway auth failure.
 
 ## Hardening in v0.1.1
 

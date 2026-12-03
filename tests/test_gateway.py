@@ -35,7 +35,7 @@ async def test_falls_back_on_retryable_failure(make_client, failure, outcome):
     assert [b["model"] for b in fake.bodies] == ["model-a", "model-b"]
 
 
-@pytest.mark.parametrize("status", [400, 401, 404])
+@pytest.mark.parametrize("status", [400, 404, 422])
 async def test_does_not_fall_back_on_client_error(make_client, status):
     client, fake = await make_client({"a": status, "b": 200})
     r = await post(client)
