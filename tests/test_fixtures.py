@@ -118,7 +118,7 @@ async def test_claude_tool_call_reaches_the_caller_unchanged(make_client, target
     assert r.json()["choices"][0]["finish_reason"] == "tool_calls"
 
 
-# Today's behaviour for the three problems step 3 found. Each fix changes the matching test.
+# The three problems step 3 found, as fixed: drop_params, auth_rejected, empty_reply.
 
 @pytest.mark.parametrize("target", CLAUDE)
 async def test_claude_temperature_400_is_relayed_when_drop_params_is_not_configured(make_client, target):
@@ -132,12 +132,12 @@ async def test_claude_temperature_400_is_relayed_when_drop_params_is_not_configu
 
 
 @pytest.mark.parametrize("target", CLAUDE)
-async def test_today_rejected_gateway_key_reaches_the_caller_as_401(make_client, target):
-    # LIMITS L-002. Owner decision 2026-12-03: fall back, and tell the caller the gateway
-    # is misconfigured rather than that their key is wrong.
+async def test_rejected_gateway_key_falls_back(make_client, target):
+    # LIMITS L-002, owner decision 2026-12-03 (tests/test_auth_rejected.py has the rest).
     client, fake = await make_client({"a": recorded(target, "bad_key"), "b": 200})
     r = await post(client, load_fixture(target, "bad_key")["request"])
-    assert r.status_code == 401 and fake.calls == ["a.test"]
+    assert r.status_code == 200 and fake.calls == ["a.test", "b.test"]
+    assert r.headers["x-tg-fallback-reason"] == "auth_rejected"
 
 
 @pytest.mark.parametrize("target", CLAUDE)

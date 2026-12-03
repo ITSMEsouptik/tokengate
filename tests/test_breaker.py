@@ -31,7 +31,8 @@ def call(h, outcome):
 @pytest.mark.parametrize("outcome, failure", [
     ("timeout", True), ("connect_error", True), ("bad_response", True), ("bad_stream", True),
     ("http_500", True), ("http_503", True), ("http_429", True),
-    ("http_400", False), ("http_401", False), ("http_404", False), ("ok", False),
+    ("auth_rejected", True),
+    ("http_400", False), ("http_404", False), ("empty_reply", False), ("ok", False),
 ])
 def test_which_outcomes_count_as_failures(outcome, failure):
     assert is_failure(outcome) is failure

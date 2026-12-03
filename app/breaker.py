@@ -14,9 +14,11 @@ import time
 
 from . import metrics
 
-# Attempt outcomes that say the backend itself is unwell. The same ones trigger fallback,
+# Attempt outcomes that say the backend can't serve us. The same ones trigger fallback,
 # except "http_4xx" other than 429: then the request is at fault and the backend answered.
-FAILURES = {"timeout", "connect_error", "bad_response", "bad_stream"}
+# "auth_rejected" (our provider key refused) counts: a wrong key never fixes itself, so
+# stop wasting calls on it. "empty_reply" doesn't: the backend answered (see router).
+FAILURES = {"timeout", "connect_error", "bad_response", "bad_stream", "auth_rejected"}
 STATE_VALUE = {"closed": 0, "open": 1, "half_open": 2}  # for the Prometheus gauge
 
 

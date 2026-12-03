@@ -2,8 +2,9 @@
 
 Fallback policy:
   - connection error, timeout, HTTP 429 or 5xx  -> try the next backend
+  - HTTP 401 or 403 (our provider key refused)  -> try the next backend ("auth_rejected")
   - 2xx whose body is not a JSON object        -> try the next backend ("bad_response")
-  - any other 4xx (bad request, auth)          -> stop; the request itself is wrong
+  - any other 4xx (bad request)                -> stop; the request itself is wrong
 
 Streaming follows the same policy, but only until the first token arrives. After that
 the client has part of one model's answer, so switching backends would splice two
@@ -54,6 +55,26 @@ def _error_body(resp: httpx.Response) -> dict:
         return resp.json()
     except ValueError:
         return {"error": {"type": "upstream_error", "message": resp.text[:500]}}
+
+
+# The backend refused the key *we* sent. Passing its 401 on would tell the caller their key
+# is wrong; it's the gateway's configuration (LIMITS L-002).
+AUTH_REJECTED = (401, 403)
+
+
+def _misconfigured(backend: str) -> dict:
+    # The provider's own message is not passed on: it describes the gateway's account.
+    message = (f"TokenGate could not authenticate with backend '{backend}': its provider key is "
+               "missing or wrong. This is a gateway configuration problem, not your API key.")
+    return {"error": {"type": "gateway_misconfigured", "message": message}}
+
+
+def _last_error(backend: str, outcome: str, finish_reason=None) -> dict:
+    if outcome == "auth_rejected":
+        return _misconfigured(backend)
+    if outcome == "empty_reply":
+        return _empty(backend, finish_reason)
+    return _unavailable(backend, outcome)
 
 
 def _unavailable(backend: str, outcome: str) -> dict:
@@ -170,6 +191,8 @@ class Router:
             else:
                 status = resp.status_code
                 outcome = "ok" if status < 400 else f"http_{status}"
+                if status in AUTH_REJECTED:
+                    outcome, status = "auth_rejected", 502
                 if outcome == "ok":
                     data = _json_object(resp)
                     if data is None:
@@ -196,10 +219,7 @@ class Router:
                 return RouteResult(status, _error_body(resp), None, attempts)
 
             last_status = 502 if status >= 500 else status
-            if outcome == "empty_reply":
-                last_error = _empty(backend.name, finish)
-            else:
-                last_error = _unavailable(backend.name, outcome)
+            last_error = _last_error(backend.name, outcome, finish)
 
         if skipped and len(skipped) == len(attempts):
             return _all_skipped(attempts, skipped)
@@ -226,7 +246,9 @@ class Router:
                 async with asyncio.timeout(first_limit):
                     parts = _request_parts(backend, payload, stream=True)
                     resp = await self.client.send(self.client.build_request("POST", **parts), stream=True)
-                    if resp.status_code >= 400:
+                    if resp.status_code in AUTH_REJECTED:
+                        outcome, status = "auth_rejected", 502
+                    elif resp.status_code >= 400:
                         outcome, status = f"http_{resp.status_code}", resp.status_code
                         if not _retryable(status):
                             await resp.aread()
@@ -276,10 +298,7 @@ class Router:
                 return RouteResult(status, error_body, None, attempts)
 
             last_status = 502 if status >= 500 else status
-            if outcome == "empty_reply" and stream is not None:
-                last_error = _empty(backend.name, stream.finish_reason)
-            else:
-                last_error = _unavailable(backend.name, outcome)
+            last_error = _last_error(backend.name, outcome, stream.finish_reason if stream else None)
 
         if skipped and len(skipped) == len(attempts):
             return _all_skipped(attempts, skipped)
