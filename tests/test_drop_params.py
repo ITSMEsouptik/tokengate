@@ -96,3 +96,18 @@ def test_bad_drop_params_refuse_to_start(monkeypatch, value):
     # The gateway needs model, messages and stream itself; dropping them would break every call.
     with pytest.raises(ValueError, match="drop_params"):
         _load(monkeypatch, drop_params=value)
+
+
+async def test_extra_body_still_applies_next_to_drop_params(make_client):
+    # The operator's extra_body still reaches the backend and wins over the caller's value.
+    # Whether the drop runs before or after the merge can't be observed any more: a field in
+    # both lists refuses to start (next test), which is what settled LIMITS L-080.
+    client, fake = await make_client({"a": 200}, options={"a": {**DROP, "extra_body": {"seed": 7}}})
+    await post(client, temperature=0.2, seed=1)
+    assert "temperature" not in fake.bodies[0] and fake.bodies[0]["seed"] == 7
+
+
+def test_a_field_in_both_extra_body_and_drop_params_refuses_to_start(monkeypatch):
+    # The backend would receive it while the header says it was dropped (LIMITS L-079).
+    with pytest.raises(ValueError, match="drop_params.*extra_body|extra_body.*drop_params"):
+        _load(monkeypatch, drop_params=["temperature"], extra_body={"temperature": 1.0})

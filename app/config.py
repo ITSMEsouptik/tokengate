@@ -173,6 +173,10 @@ def _parse_drop_params(item: dict) -> tuple[str, ...]:
         raise ValueError(f"backend {item.get('name')}: drop_params must be a JSON list of field names")
     if bad := [p for p in value if p in NEVER_DROPPED]:
         raise ValueError(f"backend {item.get('name')}: drop_params cannot include {bad}")
+    # extra_body still reaches the backend, so the reply would claim a field was dropped
+    # while the backend received it.
+    if both := [p for p in value if p in (item.get("extra_body") or {})]:
+        raise ValueError(f"backend {item.get('name')}: {both} in both drop_params and extra_body")
     return tuple(value)
 
 
