@@ -84,12 +84,13 @@ The request's `model` names a route; the route is a list of backends tried in or
 | `X-TG-Route` asks for a kind the route never lists (e.g. `hosted` on a local-only route) | `400 route_not_allowed`, in any mode |
 | The route lists it, but `TG_MODE=hosted-only` removed it (e.g. `local` on a mixed route) | `503 no_backend_for_route`: the same request works on a `local-first` deployment |
 
-These are checked before the rate limit and the token budget, so a refused route costs nothing. The response says which kind of backend answered (`X-TG-Route-Used: local | hosted`) and, after a fallback, why the first one was skipped (`X-TG-Fallback-Reason`: `timeout`, `connect_error`, `bad_response`, `bad_stream`, `http_<code>`, `breaker_open` or `queue_full`).
+These are checked before the rate limit and the token budget, so a refused route costs nothing. The response says which kind of backend answered (`X-TG-Route-Used: local | hosted`) and, after a fallback, why the first one was skipped (`X-TG-Fallback-Reason`: `timeout`, `connect_error`, `bad_response`, `bad_stream`, `empty_reply`, `http_<code>`, `breaker_open` or `queue_full`).
 
 ## Streaming
 
 - **Fallback only before the first token.** Until a backend produces its first token (text, reasoning or a tool call), any timeout, connection error, 429, 5xx or broken stream moves on to the next backend. The client sees nothing of the failed attempt.
-- **After the first token there is no fallback.** The HTTP status is already sent, so a later failure arrives as a final `data: {"error": ...}` event with no `data: [DONE]`. Treat a stream without `[DONE]` as incomplete.
+- **A reply with no answer is a failure.** A reply that finishes without content, a refusal or a tool call (for example, a model that spends all of `max_tokens` on reasoning) moves on to the next backend. If none is left: `502 empty_reply`, whose message gives the `finish_reason`. It isn't counted toward the circuit breaker: a small `max_tokens` is often the caller's choice, not the backend's fault.
+- **After the first token there is no fallback.** The HTTP status is already sent, so a later failure arrives as a final `data: {"error": ...}` event with no `data: [DONE]`. Treat a stream without `[DONE]` as incomplete. A stream that sent only reasoning and then finished ends this way too, with error type `empty_reply`.
 - **Tokens are charged however the stream ends.** The gateway asks the backend for usage (`stream_options.include_usage`). If the stream is cancelled, fails or has no usage, it charges an estimate (about 4 characters per token, at least one per received chunk) and counts it in `tokengate_estimated_usage_total`.
 
 ```bash

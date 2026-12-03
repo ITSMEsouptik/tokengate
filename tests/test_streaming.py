@@ -92,11 +92,13 @@ async def test_usage_event_only_reaches_clients_that_ask(make_client, wants, exp
     assert ('"usage"' in r.text) is expected
 
 
-async def test_empty_but_finished_reply_is_a_success(make_client):
+async def test_empty_but_finished_reply_falls_back(make_client):
+    # Was "a success" until real Claude and Ollama showed what an empty reply costs the
+    # caller (LIMITS L-073, owner decision 2026-12-03). Details: tests/test_empty_reply.py.
     client, fake = await make_client({"a": sse(ROLE, delta(finish="length"), "[DONE]"), "b": sse(*GOOD)})
     r = await post(client)
     assert r.status_code == 200 and events(r)[-1] == "[DONE]"
-    assert fake.calls == ["a.test"]
+    assert fake.calls == ["a.test", "b.test"]
 
 
 @pytest.mark.parametrize(

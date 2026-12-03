@@ -20,7 +20,7 @@ import httpx
 from . import metrics
 from .breaker import BackendHealth
 from .config import BackendConfig
-from .streaming import StreamFailure, UpstreamStream
+from .streaming import StreamFailure, UpstreamStream, empty_reply_message, is_answer
 
 
 @dataclass
@@ -63,6 +63,29 @@ def _unavailable(backend: str, outcome: str) -> dict:
             "message": f"Backend '{backend}' failed ({outcome}); no backend left",
         }
     }
+
+
+def _finish_reason(data: dict):
+    choices = data.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    return first.get("finish_reason")
+
+
+def _has_answer(data: dict) -> bool:
+    """Whether any choice carries content, a refusal or a tool call (LIMITS L-073)."""
+    choices = data.get("choices")
+    if not isinstance(choices, list):
+        return False
+    for choice in choices:
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if isinstance(message, dict) and any(is_answer(k, v) for k, v in message.items()):
+            return True
+    return False
+
+
+def _empty(backend: str, finish_reason) -> dict:
+    message = empty_reply_message(backend, finish_reason) + " No backend left."
+    return {"error": {"type": "empty_reply", "message": message}}
 
 
 def _dropped(backend: BackendConfig, payload: dict) -> list[str]:
@@ -132,6 +155,7 @@ class Router:
                 continue
             started = time.perf_counter()
             data: dict | None = None
+            finish = None  # finish_reason of an empty reply, for the error message
             try:
                 async with asyncio.timeout(backend.timeout_s):
                     resp = await self.client.post(**_request_parts(backend, payload, stream=False))
@@ -152,6 +176,11 @@ class Router:
                         # A success we cannot read is the backend's fault, not the
                         # caller's, so treat it like a 5xx and try the next backend.
                         outcome, status = "bad_response", 502
+                    elif not _has_answer(data):
+                        # Finished without an answer: try the next backend. Not a breaker
+                        # failure (the backend is up; often the caller's max_tokens is small).
+                        outcome, status, finish = "empty_reply", 502, _finish_reason(data)
+                        data = None
             latency_ms = (time.perf_counter() - started) * 1000
             attempts.append(Attempt(backend.name, outcome, round(latency_ms, 1)))
             metrics.observe_attempt(backend.name, outcome, latency_ms)
@@ -167,7 +196,10 @@ class Router:
                 return RouteResult(status, _error_body(resp), None, attempts)
 
             last_status = 502 if status >= 500 else status
-            last_error = _unavailable(backend.name, outcome)
+            if outcome == "empty_reply":
+                last_error = _empty(backend.name, finish)
+            else:
+                last_error = _unavailable(backend.name, outcome)
 
         if skipped and len(skipped) == len(attempts):
             return _all_skipped(attempts, skipped)
@@ -202,7 +234,11 @@ class Router:
                     else:
                         stream = UpstreamStream(backend.name, resp, deadline)
                         await stream.read_until_first_token()
-                        outcome, status = "ok", 200
+                        if stream.done and not stream.answered:
+                            # Ended before any token: nothing sent yet, so fall back.
+                            outcome, status = "empty_reply", 502
+                        else:
+                            outcome, status = "ok", 200
             except (httpx.TimeoutException, TimeoutError):
                 outcome, status = "timeout", 504
             except httpx.TransportError:
@@ -240,7 +276,10 @@ class Router:
                 return RouteResult(status, error_body, None, attempts)
 
             last_status = 502 if status >= 500 else status
-            last_error = _unavailable(backend.name, outcome)
+            if outcome == "empty_reply" and stream is not None:
+                last_error = _empty(backend.name, stream.finish_reason)
+            else:
+                last_error = _unavailable(backend.name, outcome)
 
         if skipped and len(skipped) == len(attempts):
             return _all_skipped(attempts, skipped)
