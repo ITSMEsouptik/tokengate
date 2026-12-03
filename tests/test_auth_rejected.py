@@ -69,3 +69,15 @@ async def test_other_client_errors_still_do_not_fall_back(make_client):
                                       "b": 200})
     r = await post(client)
     assert r.status_code == 400 and fake.calls == ["a.test"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_rejected_key_is_not_hidden_by_a_later_failure(make_client, stream):
+    # Claude refuses our key, then Ollama is down: the operator must fix the key, so the
+    # final error must still say so, and name the other failure too.
+    client, fake = await make_client({"a": recorded("claude-sonnet", "bad_key"), "b": httpx.ConnectError("down")})
+    r = await post(client, stream=stream)
+    assert r.status_code == 502 and fake.calls == ["a.test", "b.test"]
+    error = r.json()["error"]
+    assert error["type"] == "gateway_misconfigured"
+    assert "'a'" in error["message"] and "'b' (connect_error)" in error["message"]
