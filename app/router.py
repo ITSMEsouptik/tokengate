@@ -62,11 +62,23 @@ def _error_body(resp: httpx.Response) -> dict:
 AUTH_REJECTED = (401, 403)
 
 
-def _misconfigured(backend: str) -> dict:
+def _misconfigured(backend: str, others: str = "") -> dict:
     # The provider's own message is not passed on: it describes the gateway's account.
     message = (f"TokenGate could not authenticate with backend '{backend}': its provider key is "
                "missing or wrong. This is a gateway configuration problem, not your API key.")
+    if others:
+        message += f" Other backends also failed: {others}."
     return {"error": {"type": "gateway_misconfigured", "message": message}}
+
+
+def _failed(status: int, error: dict, attempts: list[Attempt]) -> RouteResult:
+    """Every backend failed. A refused key is named even if a later backend failed some
+    other way: it is the one fault only the operator can fix, and it won't heal."""
+    rejected = [a.backend for a in attempts if a.outcome == "auth_rejected"]
+    if rejected:
+        others = ", ".join(f"'{a.backend}' ({a.outcome})" for a in attempts if a.backend not in rejected)
+        return RouteResult(502, _misconfigured(rejected[0], others), None, attempts)
+    return RouteResult(status, error, None, attempts)
 
 
 def _last_error(backend: str, outcome: str, finish_reason=None) -> dict:
@@ -223,7 +235,7 @@ class Router:
 
         if skipped and len(skipped) == len(attempts):
             return _all_skipped(attempts, skipped)
-        return RouteResult(last_status, last_error, None, attempts)
+        return _failed(last_status, last_error, attempts)
 
     async def open_stream(self, payload: dict, chain: list[BackendConfig]) -> RouteResult:
         """Try backends until one produces a first token. On success `result.stream` is set."""
@@ -302,4 +314,4 @@ class Router:
 
         if skipped and len(skipped) == len(attempts):
             return _all_skipped(attempts, skipped)
-        return RouteResult(last_status, last_error, None, attempts)
+        return _failed(last_status, last_error, attempts)
