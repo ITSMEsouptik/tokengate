@@ -38,6 +38,7 @@ class RouteResult:
     attempts: list[Attempt] = field(default_factory=list)
     stream: UpstreamStream | None = None  # set when a stream started; the caller must close it
     retry_after: int | None = None  # set when every backend was skipped
+    dropped_params: list[str] = field(default_factory=list)  # removed for the backend that answered
 
     @property
     def fell_back(self) -> bool:
@@ -64,9 +65,17 @@ def _unavailable(backend: str, outcome: str) -> dict:
     }
 
 
+def _dropped(backend: BackendConfig, payload: dict) -> list[str]:
+    """The request fields this backend refuses, in config order."""
+    return [p for p in backend.drop_params if p in payload]
+
+
 def _request_parts(backend: BackendConfig, payload: dict, stream: bool) -> dict:
-    # extra_body first, so it can never override the model or the streaming mode.
-    body = {**payload, **backend.extra_body, "model": backend.model, "stream": stream}
+    # Drop refused fields from the caller's request only: the operator's extra_body is
+    # deliberate config and still applies. extra_body comes before model and stream, so
+    # it can never override them.
+    sent = {k: v for k, v in payload.items() if k not in backend.drop_params}
+    body = {**sent, **backend.extra_body, "model": backend.model, "stream": stream}
     headers = {"Content-Type": "application/json"}
     if backend.api_key:
         headers["Authorization"] = f"Bearer {backend.api_key}"
@@ -150,7 +159,8 @@ class Router:
             health.release()
 
             if data is not None:  # set only when the reply is a usable JSON object
-                return RouteResult(200, data, backend.name, attempts)
+                return RouteResult(200, data, backend.name, attempts,
+                                   dropped_params=_dropped(backend, payload))
 
             if outcome.startswith("http_") and not _retryable(status):
                 # The caller's request is at fault; another backend won't help.
@@ -218,7 +228,8 @@ class Router:
                 metrics.FIRST_TOKEN.labels(backend.name).observe(elapsed)
                 assert stream is not None
                 stream.on_close = health.release  # the slot is held until the stream closes
-                return RouteResult(200, {}, backend.name, attempts, stream)
+                return RouteResult(200, {}, backend.name, attempts, stream,
+                                   dropped_params=_dropped(backend, payload))
 
             try:
                 if resp is not None:
