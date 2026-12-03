@@ -132,3 +132,19 @@ async def test_a_streamed_answer_is_still_completed(make_client):
     r = await post(client, stream=True)
     assert events(r)[-1] == "[DONE]"
 
+
+
+async def test_a_legacy_function_call_is_an_answer(make_client):
+    # LIMITS L-084: the old OpenAI shape, content null plus function_call.
+    body = empty_body(content=None, finish="function_call", function_call={"name": "f", "arguments": "{}"})
+    client, fake = await make_client({"a": lambda req: httpx.Response(200, json=body), "b": 200})
+    assert (await post(client)).status_code == 200 and fake.calls == ["a.test"]
+
+
+async def test_any_choice_with_an_answer_counts(make_client):
+    # LIMITS L-084: with n > 1, an empty first choice doesn't make the reply empty.
+    body = {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"},
+                        {"message": {"role": "assistant", "content": "Hi"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 5}}
+    client, fake = await make_client({"a": lambda req: httpx.Response(200, json=body), "b": 200})
+    assert (await post(client)).status_code == 200 and fake.calls == ["a.test"]
