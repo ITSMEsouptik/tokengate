@@ -1,0 +1,77 @@
+{
+  "scenario": "tool_call",
+  "recorded_at": "2026-12-02T22:08:32+00:00",
+  "target": "claude-sonnet",
+  "model": "claude-sonnet-5-5",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "What's the weather in Kolkata?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Current weather for a city",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ],
+    "max_tokens": 800,
+    "model": "claude-sonnet-5-5"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": "msg_011ChdfLePhC1b5DVQXGDskB",
+    "choices": [
+      {
+        "finish_reason": "tool_calls",
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "toolu_01UMETCKCwWkivUeh3mRAXNh",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\": \"Kolkata\"}"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "created": 1796249310,
+    "model": "claude-sonnet-5-5",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 52,
+      "prompt_tokens": 375,
+      "total_tokens": 427
+    }
+  },
+  "raw_body": null,
+  "events": null,
+  "timing_s": {
+    "first_byte": 1.499,
+    "total": 1.499
+  }
+}

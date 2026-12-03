@@ -1,0 +1,35 @@
+{
+  "scenario": "temperature",
+  "recorded_at": "2026-12-02T22:08:38+00:00",
+  "target": "claude-opus",
+  "model": "claude-opus-5-5",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "In one short sentence: why is the sky blue?"
+      }
+    ],
+    "max_tokens": 800,
+    "temperature": 0.2,
+    "model": "claude-opus-5-5"
+  },
+  "status": 400,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "error": {
+      "code": "invalid_request_error",
+      "message": "`temperature` is deprecated for this model.",
+      "type": "invalid_request_error",
+      "param": null
+    }
+  },
+  "raw_body": null,
+  "events": null,
+  "timing_s": {
+    "first_byte": 0.296,
+    "total": 0.296
+  }
+}

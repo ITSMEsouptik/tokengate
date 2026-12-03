@@ -1,0 +1,37 @@
+{
+  "scenario": "tiny_stream",
+  "recorded_at": "2026-12-02T22:08:32+00:00",
+  "target": "claude-sonnet",
+  "model": "claude-sonnet-5-5",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "In one short sentence: why is the sky blue?"
+      }
+    ],
+    "max_tokens": 5,
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "model": "claude-sonnet-5-5"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "body": null,
+  "raw_body": null,
+  "events": [
+    "{\"id\":\"msg_011ChdfLkJ98Hj6dkfbPQJS2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}],\"created\":1796249311,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"   }",
+    "{\"id\":\"msg_011ChdfLkJ98Hj6dkfbPQJS2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The sky loo\"}}],\"created\":1796249311,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"            }",
+    "{\"id\":\"msg_011ChdfLkJ98Hj6dkfbPQJS2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ks\"}}],\"created\":1796249311,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"msg_011ChdfLkJ98Hj6dkfbPQJS2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}],\"created\":1796249311,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":5,\"prompt_tokens\":23,\"total_tokens\":28}  }",
+    "[DONE]"
+  ],
+  "timing_s": {
+    "first_byte": 0.65,
+    "total": 0.664
+  }
+}

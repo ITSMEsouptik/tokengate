@@ -1,0 +1,47 @@
+{
+  "scenario": "plain",
+  "recorded_at": "2026-12-02T22:08:25+00:00",
+  "target": "claude-haiku",
+  "model": "claude-haiku-5-5",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "In one short sentence: why is the sky blue?"
+      }
+    ],
+    "max_tokens": 800,
+    "model": "claude-haiku-5-5"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": "msg_011ChdfLE8SX2ndJPWD5pKsY",
+    "choices": [
+      {
+        "finish_reason": "stop",
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Sunlight contains all colors, and air molecules scatter shorter blue wavelengths much more strongly than longer red ones (Rayleigh scattering), so blue light reaches our eyes from every part of the sky."
+        }
+      }
+    ],
+    "created": 1796249304,
+    "model": "claude-haiku-5-5",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 72,
+      "prompt_tokens": 23,
+      "total_tokens": 95
+    }
+  },
+  "raw_body": null,
+  "events": null,
+  "timing_s": {
+    "first_byte": 2.104,
+    "total": 2.104
+  }
+}

@@ -1,6 +1,7 @@
 """Shared helpers: fake backends via httpx.MockTransport, and an app factory."""
 import asyncio
 import json
+from pathlib import Path
 
 import httpx
 import pytest_asyncio
@@ -10,6 +11,33 @@ from app.config import BackendConfig, KeyPolicy, Settings
 from app.main import create_app
 
 KEY = "sk-test"
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def load_fixture(target: str, scenario: str) -> dict:
+    """A recorded real-backend reply (scripts/record_fixtures.py)."""
+    return json.loads((FIXTURES / target / f"{scenario}.json").read_text())
+
+
+def recorded(target: str, scenario: str, pace_s: float = 0.0):
+    """A fake-backend handler that replays a recorded reply exactly: status, safe headers,
+    and the body or the raw SSE lines as the real backend sent them. `pace_s` waits
+    between SSE events, so timers that depend on when tokens arrive can fire."""
+    f = load_fixture(target, scenario)
+
+    async def paced():
+        for e in f["events"]:
+            await asyncio.sleep(pace_s)
+            yield f"data: {e}\n\n".encode()
+
+    def handler(request):
+        if f["events"] is not None:
+            return httpx.Response(f["status"], content=paced(), headers=f["headers"])
+        if f["body"] is not None:
+            return httpx.Response(f["status"], json=f["body"], headers=f["headers"])
+        return httpx.Response(f["status"], content=(f["raw_body"] or "").encode(), headers=f["headers"])
+
+    return handler
 
 
 def ok_body(content="hi", prompt=3, completion=5):

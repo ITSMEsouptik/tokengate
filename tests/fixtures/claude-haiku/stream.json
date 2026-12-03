@@ -1,0 +1,48 @@
+{
+  "scenario": "stream",
+  "recorded_at": "2026-12-02T22:08:26+00:00",
+  "target": "claude-haiku",
+  "model": "claude-haiku-5-5",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "In one short sentence: why is the sky blue?"
+      }
+    ],
+    "max_tokens": 800,
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "model": "claude-haiku-5-5"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "body": null,
+  "raw_body": null,
+  "events": [
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\" }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"S\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"        }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"unlight cont\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"              }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ains all colors, and air\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" molecules scatter sh\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"     }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"orter bl\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"  }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ue wavelengths much\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" more strongly than longer red\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"       }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" ones (\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"           }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Rayleigh scatt\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"      }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ering), so blue light\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"       }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" reaches our eyes from\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\" }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" every part\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"              }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" of the sky.\"}}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\"           }",
+    "{\"id\":\"msg_011ChdfLHcn67eSrfHa9hkEi\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"created\":1796249304,\"model\":\"claude-haiku-5-5\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":72,\"prompt_tokens\":23,\"total_tokens\":95}       }",
+    "[DONE]"
+  ],
+  "timing_s": {
+    "first_byte": 0.483,
+    "total": 0.775
+  }
+}

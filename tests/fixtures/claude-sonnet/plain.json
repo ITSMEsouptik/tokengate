@@ -1,0 +1,47 @@
+{
+  "scenario": "plain",
+  "recorded_at": "2026-12-02T22:08:29+00:00",
+  "target": "claude-sonnet",
+  "model": "claude-sonnet-5-5",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "In one short sentence: why is the sky blue?"
+      }
+    ],
+    "max_tokens": 800,
+    "model": "claude-sonnet-5-5"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": "msg_011ChdfLUFVydA39CxK4y5DJ",
+    "choices": [
+      {
+        "finish_reason": "stop",
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "The sky is blue because molecules in the atmosphere scatter shorter blue wavelengths of sunlight much more strongly than longer red ones, sending blue light to our eyes from every direction."
+        }
+      }
+    ],
+    "created": 1796249308,
+    "model": "claude-sonnet-5-5",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 23,
+      "total_tokens": 87
+    }
+  },
+  "raw_body": null,
+  "events": null,
+  "timing_s": {
+    "first_byte": 1.258,
+    "total": 1.258
+  }
+}

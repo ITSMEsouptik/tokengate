@@ -1,0 +1,83 @@
+{
+  "scenario": "tool_call",
+  "recorded_at": "2026-11-30T16:44:13+00:00",
+  "target": "ollama",
+  "model": "qwen3-vl:8b",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "What's the weather in Kolkata?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Current weather for a city",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ],
+    "max_tokens": 800,
+    "model": "qwen3-vl:8b"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": "chatcmpl-176",
+    "object": "chat.completion",
+    "created": 1796057053,
+    "model": "qwen3-vl:8b",
+    "system_fingerprint": "fp_ollama",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "reasoning": "Okay, the user is asking about the weather in Kolkata. Let me check the available tools. There's a function called get_weather that takes a city parameter. Since the user specified Kolkata, I need to call that function with city set to \"Kolkata\". No other parameters are needed. Just make sure the city name is correctly spelled. So I'll generate the tool call with the city as Kolkata.",
+          "tool_calls": [
+            {
+              "id": "call_sr5c0vkb",
+              "index": 0,
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Kolkata\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 154,
+      "prompt_tokens_details": {
+        "cached_tokens": 1
+      },
+      "completion_tokens": 104,
+      "total_tokens": 258
+    }
+  },
+  "raw_body": null,
+  "events": null,
+  "timing_s": {
+    "first_byte": 1.712,
+    "total": 1.712
+  }
+}

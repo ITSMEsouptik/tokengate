@@ -1,0 +1,46 @@
+{
+  "scenario": "stream",
+  "recorded_at": "2026-12-02T22:08:30+00:00",
+  "target": "claude-sonnet",
+  "model": "claude-sonnet-5-5",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "In one short sentence: why is the sky blue?"
+      }
+    ],
+    "max_tokens": 800,
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "model": "claude-sonnet-5-5"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "body": null,
+  "raw_body": null,
+  "events": [
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"            }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Air\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"   }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" molecules scatter sun\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"   }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"light's sh\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\" }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"orter blue waveleng\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"        }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ths much\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"            }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" more strongly than long\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"  }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"er red\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"               }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" ones, so blue light re\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"  }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"aches your\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"        }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" eyes from every direction of\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"   }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" the sky.\"}}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\"  }",
+    "{\"id\":\"msg_011ChdfLZGskxZaVF4yWFtYp\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"created\":1796249308,\"model\":\"claude-sonnet-5-5\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":57,\"prompt_tokens\":23,\"total_tokens\":80}      }",
+    "[DONE]"
+  ],
+  "timing_s": {
+    "first_byte": 0.876,
+    "total": 1.28
+  }
+}
