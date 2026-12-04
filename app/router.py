@@ -76,7 +76,7 @@ def _failed(status: int, error: dict, attempts: list[Attempt]) -> RouteResult:
     other way: it is the one fault only the operator can fix, and it won't heal."""
     rejected = [a.backend for a in attempts if a.outcome == "auth_rejected"]
     if rejected:
-        others = ", ".join(f"'{a.backend}' ({a.outcome})" for a in attempts if a.backend not in rejected)
+        others = ", ".join(f"'{a.backend}' ({a.outcome})" for a in attempts if a.backend != rejected[0])
         return RouteResult(502, _misconfigured(rejected[0], others), None, attempts)
     return RouteResult(status, error, None, attempts)
 
