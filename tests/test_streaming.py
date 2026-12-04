@@ -9,7 +9,7 @@ from prometheus_client import REGISTRY
 from app.config import load_settings
 from app.main import create_app
 from app.streaming import MAX_TOKEN_COUNT, token_count
-from tests.conftest import KEY, FakeBackends, make_settings, ok_body
+from tests.conftest import KEY, NO_PRICE, FakeBackends, make_settings, ok_body
 
 AUTH = {"Authorization": f"Bearer {KEY}"}
 BODY = {"messages": [{"role": "user", "content": "hello"}], "stream": True}
@@ -207,7 +207,7 @@ async def test_total_timeout_ends_the_stream(make_client):
 
 async def test_missing_usage_is_estimated_and_spends_the_budget(make_client):
     # Reserves 2 + 10 of 50; the estimate for 400 characters (100 tokens) then spends it all.
-    client, _ = await make_client({"a": sse(delta("x" * 400), delta(finish="stop"), "[DONE]")}, daily_tokens=50)
+    client, _ = await make_client({"a": sse(delta("x" * 400), delta(finish="stop"), "[DONE]")}, daily_inr=50)
     body = {**BODY, "max_tokens": 10}
     before = sample("tokengate_estimated_usage_total", backend="a")
     assert (await post(client, body)).status_code == 200
@@ -226,7 +226,7 @@ async def test_odd_usage_numbers_still_end_the_stream_and_release_the_hold(make_
     usage = {"choices": [], "usage": {"prompt_tokens": odd, "completion_tokens": 2}}
     lines = []
     client, _ = await make_client(
-        {"a": sse(ROLE, delta("hi"), delta(finish="stop"), usage, "[DONE]")}, daily_tokens=40, log_sink=lines.append
+        {"a": sse(ROLE, delta("hi"), delta(finish="stop"), usage, "[DONE]")}, daily_inr=40, log_sink=lines.append
     )
     body = {**BODY, "max_tokens": 20}
     for _ in range(2):
@@ -235,7 +235,7 @@ async def test_odd_usage_numbers_still_end_the_stream_and_release_the_hold(make_
     assert len(lines) == 2
     assert [json.loads(line)["prompt_tokens"] for line in lines] == [0, 0]
     r = await post(client, {**BODY, "max_tokens": 40})
-    assert r.status_code == 429 and "36 tokens left" in r.json()["error"]["message"]
+    assert r.status_code == 429 and "INR 36.0000 left" in r.json()["error"]["message"]
 
 
 def test_token_count_accepts_up_to_the_ceiling():
@@ -248,7 +248,7 @@ def test_token_count_accepts_up_to_the_ceiling():
 
 async def test_concurrent_streams_cannot_overspend_budget(make_client):
     # Each stream reserves 2 (prompt) + 20 (cap) = 22; a budget of 30 fits one at a time.
-    client, _ = await make_client({"a": sse(*GOOD)}, delay_s=0.05, daily_tokens=30)
+    client, _ = await make_client({"a": sse(*GOOD)}, delay_s=0.05, daily_inr=30)
     body = {**BODY, "max_tokens": 20}
     results = await asyncio.gather(*[post(client, body) for _ in range(10)])
     codes = sorted(r.status_code for r in results)
@@ -258,17 +258,17 @@ async def test_concurrent_streams_cannot_overspend_budget(make_client):
 async def test_completed_stream_settles_to_reported_usage(make_client):
     # Each hold of 22 is swapped for the reported 7 + 2 = 9. Without settling, only one
     # stream would fit in 40; with it, three do (27 used), then 13 is too little to hold 22.
-    client, _ = await make_client({"a": sse(*GOOD)}, daily_tokens=40)
+    client, _ = await make_client({"a": sse(*GOOD)}, daily_inr=40)
     body = {**BODY, "max_tokens": 20}
     for _ in range(3):
         assert (await post(client, body)).status_code == 200
     r = await post(client, body)
-    assert r.status_code == 429 and "13 tokens left" in r.json()["error"]["message"]
+    assert r.status_code == 429 and "INR 13.0000 left" in r.json()["error"]["message"]
 
 
 async def test_stream_hold_released_when_no_backend_starts(make_client):
     # If the failed attempt kept its hold of 92, the second request would get 429, not 502.
-    client, _ = await make_client({"a": 500}, daily_tokens=100)
+    client, _ = await make_client({"a": 500}, daily_inr=100)
     body = {**BODY, "max_tokens": 90}
     assert (await post(client, body)).status_code == 502
     assert (await post(client, body)).status_code == 502
@@ -365,7 +365,7 @@ async def test_extra_body_goes_to_its_backend_only(make_client):
 def test_timeout_and_extra_body_settings_are_parsed(monkeypatch):
     backend = {"name": "local", "kind": "local", "base_url": "http://x/v1", "model": "m", "timeout_s": 300,
                "connect_timeout_s": 1, "first_token_timeout_s": 90, "extra_body": {"k": 1}}
-    hosted = {"name": "h", "kind": "hosted", "base_url": "http://y", "model": "m"}
+    hosted = {"name": "h", "kind": "hosted", "base_url": "http://y", "model": "m", **NO_PRICE}
     monkeypatch.setenv("BACKENDS", json.dumps([backend, hosted]))
     monkeypatch.setenv("GATEWAY_KEYS", '{"k":{"name":"demo"}}')
     local, hosted = load_settings().backends

@@ -4,7 +4,7 @@ import asyncio
 import httpx
 import pytest
 
-from app.limits import DailyTokenBudget
+from app.limits import DailyBudget
 from tests.conftest import KEY, ok_body
 
 AUTH = {"Authorization": f"Bearer {KEY}"}
@@ -50,7 +50,7 @@ async def test_xff_shorter_than_hop_count_falls_back_to_peer(make_client):
 
 async def test_concurrent_requests_cannot_overspend_budget(make_client):
     # Worst case per request: 2 (prompt) + 10 (cap) = 12; a budget of 20 fits one.
-    client, fake = await make_client({"a": 200}, delay_s=0.05, daily_tokens=20)
+    client, fake = await make_client({"a": 200}, delay_s=0.05, daily_inr=20)
     body = {**BODY, "max_tokens": 10}
     responses = await asyncio.gather(*(post(client, body) for _ in range(20)))
     statuses = sorted(r.status_code for r in responses)
@@ -59,7 +59,7 @@ async def test_concurrent_requests_cannot_overspend_budget(make_client):
 
 
 async def test_budget_429_says_how_many_tokens_are_left(make_client):
-    client, fake = await make_client({"a": 200}, daily_tokens=50)
+    client, fake = await make_client({"a": 200}, daily_inr=50)
     r = await post(client, {**BODY, "max_tokens": 100})
     assert r.status_code == 429
     assert r.json()["error"]["type"] == "budget_exhausted"
@@ -98,7 +98,7 @@ async def test_null_completion_cap_means_use_the_default(make_client, field):
 async def test_reservation_released_when_all_backends_fail(make_client):
     # Reserve 2 + 90 = 92 of 100. If the failed call kept its hold, the
     # second attempt would be refused with 429 instead of reaching the backend.
-    client, fake = await make_client({"a": 500}, daily_tokens=100)
+    client, fake = await make_client({"a": 500}, daily_inr=100)
     body = {**BODY, "max_tokens": 90}
     assert (await post(client, body)).status_code == 502
     assert (await post(client, body)).status_code == 502
@@ -118,7 +118,7 @@ async def test_reservation_released_when_the_client_cancels_before_a_reply(make_
             await asyncio.Event().wait()  # never answers
         return httpx.Response(200, json=ok_body())
 
-    client, fake = await make_client({"a": first_call_hangs}, daily_tokens=100)
+    client, fake = await make_client({"a": first_call_hangs}, daily_inr=100)
     body = {**BODY, "max_tokens": 90}
     task = asyncio.create_task(post(client, {**body, "stream": stream}))
     await started.wait()
@@ -130,7 +130,7 @@ async def test_reservation_released_when_the_client_cancels_before_a_reply(make_
 
 
 async def test_stream_refused_for_budget_never_calls_a_backend(make_client):
-    client, fake = await make_client({"a": 200}, daily_tokens=50)
+    client, fake = await make_client({"a": 200}, daily_inr=50)
     r = await post(client, {**BODY, "stream": True, "max_tokens": 90})
     assert r.status_code == 429 and r.json()["error"]["type"] == "budget_exhausted"
     assert fake.calls == []
@@ -144,11 +144,11 @@ async def test_untrusted_usage_numbers_count_as_zero(make_client, prompt):
     client, _ = await make_client({"a": httpx.Response(200, json=weird)})
     r = await demo(client)
     assert r.status_code == 200
-    assert r.json()["gateway"]["tokens_remaining_today"] == 10_000
+    assert r.json()["gateway"]["inr_remaining_today"] == 10_000
 
 
 def test_budget_reserve_settle_release():
-    b = DailyTokenBudget(today=lambda: "2026-11-29")
+    b = DailyBudget(today=lambda: "2026-11-29")
     assert b.try_reserve("k", 60, 100)
     assert not b.try_reserve("k", 50, 100)  # reserved tokens count as used
     b.settle("k", 60, 8)

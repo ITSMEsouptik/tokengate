@@ -9,7 +9,7 @@ import json
 import pytest
 
 from app.config import load_settings
-from tests.conftest import KEY, load_fixture, recorded
+from tests.conftest import KEY, NO_PRICE, load_fixture, recorded
 from tests.test_streaming import GOOD, events, sse
 
 AUTH = {"Authorization": f"Bearer {KEY}"}
@@ -80,7 +80,7 @@ async def test_no_header_on_failure(make_client):
 
 
 def _load(monkeypatch, **extra):
-    backend = {"name": "c", "kind": "hosted", "base_url": "http://c/v1", "model": "m", **extra}
+    backend = {"name": "c", "kind": "hosted", "base_url": "http://c/v1", "model": "m", **NO_PRICE, **extra}
     monkeypatch.setenv("BACKENDS", json.dumps([backend]))
     monkeypatch.setenv("GATEWAY_KEYS", '{"k":{"name":"demo"}}')
     return load_settings().backends[0]

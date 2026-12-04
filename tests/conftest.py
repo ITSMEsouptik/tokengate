@@ -11,6 +11,8 @@ from app.config import BackendConfig, KeyPolicy, Settings
 from app.main import create_app
 
 KEY = "sk-test"
+# For hosted backends in config tests that aren't about prices (hosted ones must have one).
+NO_PRICE = {"price_in_inr_per_mtok": 0, "price_out_inr_per_mtok": 0}
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -84,17 +86,20 @@ class SlowBackends(FakeBackends):
         return super().__call__(request)
 
 
-def make_settings(names=("a", "b"), rpm=100, daily_tokens=10_000, demo_ip_rpm=5,
+def make_settings(names=("a", "b"), rpm=100, daily_inr=10_000, demo_ip_rpm=5,
                   trusted_proxy_hops=0, default_max_tokens=1024, options=None,
                   kinds=None, routes=None, default_route="default", mode="local-first"):
     options = options or {}  # per-backend overrides of BackendConfig fields
+    # 1,000,000 INR per million tokens = 1 INR per token, so budget tests can count in
+    # tokens and INR interchangeably. Tests about prices override these.
+    prices = {"price_in_inr_per_mtok": 1_000_000.0, "price_out_inr_per_mtok": 1_000_000.0}
     kinds = kinds or {}  # backend name -> "local" | "hosted"; unlisted backends are hosted
     backends = [
         BackendConfig(n, f"http://{n}.test/v1", f"model-{n}", None,
-                      **{"timeout_s": 5, "kind": kinds.get(n, "hosted"), **options.get(n, {})})
+                      **{"timeout_s": 5, "kind": kinds.get(n, "hosted"), **prices, **options.get(n, {})})
         for n in names
     ]
-    keys = {KEY: KeyPolicy("demo", rpm=rpm, daily_tokens=daily_tokens)}
+    keys = {KEY: KeyPolicy("demo", rpm=rpm, daily_inr=daily_inr)}
     return Settings(backends=backends, keys=keys, demo_ip_rpm=demo_ip_rpm,
                     trusted_proxy_hops=trusted_proxy_hops, default_max_tokens=default_max_tokens,
                     routes=routes or {}, default_route=default_route, mode=mode)

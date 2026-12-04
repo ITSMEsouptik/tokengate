@@ -97,7 +97,7 @@ async def test_rpm_limit_returns_429_with_retry_after(make_client):
 async def test_exhausted_daily_budget_returns_429(make_client):
     # each fake reply uses 8 tokens; budget of 8 is spent after one call.
     # max_tokens=2 so the up-front reservation (2 prompt + 2 cap = 4) fits in 8.
-    client, fake = await make_client({"a": 200}, daily_tokens=8)
+    client, fake = await make_client({"a": 200}, daily_inr=8)
     body = {**BODY, "max_tokens": 2}
     assert (await post(client, body)).status_code == 200
     r = await post(client, body)

@@ -47,7 +47,7 @@
       <div><b>Served by</b><span id="backend">-</span></div>
       <div><b>Fallback used</b><span id="fallback">-</span></div>
       <div><b>Total time</b><span id="total">-</span></div>
-      <div><b>Tokens left today</b><span id="tokens">-</span></div>
+      <div><b>Budget left today (INR)</b><span id="budget">-</span></div>
     </div>
     <table>
       <thead><tr><th>Attempt</th><th>Backend</th><th>Outcome</th><th>Latency</th></tr></thead>
@@ -58,7 +58,7 @@
   <div id="errCard" class="card hidden"><h2>Error</h2><div id="err" class="bad"></div></div>
 
   <footer>
-    <p><strong>What this is.</strong> Each request goes to the first configured backend. On a timeout, connection error, HTTP 429 or 5xx it tries the next one, and the table above shows every attempt. Other 4xx errors are not retried because the request itself is at fault. This public demo uses a server-side key with a per-visitor rate limit and a daily token budget.</p>
+    <p><strong>What this is.</strong> Each request goes to the first configured backend. On a timeout, connection error, HTTP 429 or 5xx it tries the next one, and the table above shows every attempt. Other 4xx errors are not retried because the request itself is at fault. This public demo uses a server-side key with a per-visitor rate limit and a daily budget in INR.</p>
     <p><a href="https://github.com/ITSMEsouptik/tokengate">Source on GitHub</a> · <a href="/metrics">/metrics</a> · <a href="/healthz">/healthz</a></p>
   </footer>
 </main>
@@ -79,7 +79,7 @@ function render(data, httpOk) {
   $("fallback").textContent = gw.fell_back ? "yes" : "no";
   $("fallback").className = gw.fell_back ? "warn" : "ok";
   $("total").textContent = gw.total_ms + " ms";
-  $("tokens").textContent = gw.tokens_remaining_today;
+  $("budget").textContent = gw.inr_remaining_today;
   const body = $("attempts");
   body.replaceChildren();
   gw.attempts.forEach((a, i) => {
