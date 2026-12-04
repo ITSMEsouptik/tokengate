@@ -58,17 +58,17 @@ class SlidingWindowLimiter:
         return max(1, int(self.window_s - (self.clock() - q[0])) + 1)
 
 
-class DailyTokenBudget:
-    """Counts tokens per subject per UTC day.
+class DailyBudget:
+    """Counts spend in INR per subject per UTC day.
 
     A request first reserves its worst case (try_reserve), then either settles to
-    the real usage or releases the hold. Reserved tokens count as used, so requests
+    the real cost or releases the hold. Reserved amounts count as spent, so requests
     running at the same time cannot all pass a check that only one of them fits.
     """
 
     def __init__(self, today=lambda: datetime.now(timezone.utc).date().isoformat()):
         self.today = today
-        self._used: dict[tuple[str, str], int] = {}
+        self._used: dict[tuple[str, str], float] = {}
         self._day = today()
 
     @property
@@ -76,13 +76,13 @@ class DailyTokenBudget:
         """(subject, day) entries currently tracked (for tests and monitoring)."""
         return len(self._used)
 
-    def used(self, subject: str) -> int:
-        return self._used.get((subject, self.today()), 0)  # reading never creates an entry
+    def used(self, subject: str) -> float:
+        return self._used.get((subject, self.today()), 0.0)  # reading never creates an entry
 
-    def remaining(self, subject: str, limit: int) -> int:
-        return max(0, limit - self.used(subject))
+    def remaining(self, subject: str, limit: float) -> float:
+        return max(0.0, limit - self.used(subject))
 
-    def _set(self, subject: str, value: int) -> None:
+    def _set(self, subject: str, value: float) -> None:
         day = self.today()
         if day != self._day:
             # A new UTC day: nothing reads earlier days again, so drop them.
@@ -90,23 +90,23 @@ class DailyTokenBudget:
             self._day = day
         self._used[(subject, day)] = value
 
-    def add(self, subject: str, tokens: int) -> None:
-        self._set(subject, self.used(subject) + max(0, tokens))
+    def add(self, subject: str, amount: float) -> None:
+        self._set(subject, self.used(subject) + max(0.0, amount))
 
-    def try_reserve(self, subject: str, tokens: int, limit: int) -> bool:
+    def try_reserve(self, subject: str, amount: float, limit: float) -> bool:
         # Check and hold with no await in between: on one event loop nothing else
         # can run between these lines, so the pair is atomic without a lock.
-        if self.remaining(subject, limit) < tokens:
+        if self.remaining(subject, limit) < amount:
             return False
-        self.add(subject, tokens)
+        self.add(subject, amount)
         return True
 
-    def release(self, subject: str, reserved: int) -> None:
+    def release(self, subject: str, reserved: float) -> None:
         # Clamp at 0: a hold taken before midnight and released after it would
-        # otherwise push the new day below zero and grant extra tokens.
-        self._set(subject, max(0, self.used(subject) - reserved))
+        # otherwise push the new day below zero and grant extra budget.
+        self._set(subject, max(0.0, self.used(subject) - reserved))
 
-    def settle(self, subject: str, reserved: int, actual: int) -> None:
-        """Swap the reservation for the real usage reported by the backend."""
+    def settle(self, subject: str, reserved: float, actual: float) -> None:
+        """Swap the reservation for the real cost of what the backend reported."""
         self.release(subject, reserved)
         self.add(subject, actual)

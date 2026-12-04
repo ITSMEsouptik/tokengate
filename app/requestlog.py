@@ -59,6 +59,8 @@ class RequestLog:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     usage_estimated: bool = False
+    cost_inr: float = 0.0  # from the answering backend's prices and the usage above
+    budget_skipped: list[str] | None = None  # left out: their worst case didn't fit the budget
     stream_outcome: str | None = None  # completed | upstream_error | timeout | cancelled
     ttft_ms: float | None = None  # streams: request start to first token, fallbacks included
     latency_ms: float | None = None

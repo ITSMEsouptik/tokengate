@@ -18,7 +18,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from . import metrics
 from .breaker import BackendHealth
 from .config import KINDS, BackendConfig, KeyPolicy, Settings, load_settings
-from .limits import DailyTokenBudget, SlidingWindowLimiter
+from .limits import DailyBudget, SlidingWindowLimiter
 from .requestlog import RequestLog, Sink, request_id, stdout_sink
 from .router import Router, RouteResult
 from .streaming import RelaySession, token_count
@@ -61,6 +61,8 @@ def _gateway_headers(info: dict) -> dict:
         headers["X-TG-Route-Used"] = info["route_used"]
         if info.get("fallback_reason"):
             headers["X-TG-Fallback-Reason"] = info["fallback_reason"]
+        if "cost_inr" in info:
+            headers["X-TG-Cost-INR"] = f"{info['cost_inr']:.6f}"
         if info.get("dropped_params"):
             # Silent changes to a request are surprises; say what the backend never saw.
             headers["X-TG-Dropped-Params"] = ", ".join(info["dropped_params"])
@@ -114,7 +116,8 @@ def create_app(
     sink = log_sink or stdout_sink()
     key_limiter = SlidingWindowLimiter()
     ip_limiter = SlidingWindowLimiter()
-    budget = DailyTokenBudget()
+    budget = DailyBudget()
+    backend_of = {b.name: b for b in settings.backends}
     chains = settings.chains()  # route name -> backends, TG_MODE already applied
     configured = settings.chains(apply_mode=False)  # as written in ROUTES, for telling errors apart
     kind_of = {b.name: b.kind for b in settings.backends}
@@ -180,25 +183,27 @@ def create_app(
             return refuse(503, "no_backend_for_route", message)
         return None, chain
 
-    def admit(policy: KeyPolicy, payload: dict) -> tuple[tuple[int, dict, dict] | None, dict, int]:
+    def admit(
+        policy: KeyPolicy, payload: dict
+    ) -> tuple[tuple[int, dict, dict] | None, dict, tuple[int, int]]:
         """Validation, completion cap and RPM.
 
-        Returns (refusal or None, the payload to send upstream, the request's worst-case
-        token cost). The caller holds that worst case against the budget.
+        Returns (refusal or None, the payload to send upstream, the request's worst case
+        in tokens as (prompt, completion)). `afford` prices it per backend.
         """
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
             message = "'messages' must be a non-empty list"
-            return (400, {"error": {"type": "invalid_request", "message": message}}, {}), payload, 0
+            return (400, {"error": {"type": "invalid_request", "message": message}}, {}), payload, (0, 0)
         prompt_chars = _prompt_chars(messages)
         if prompt_chars > settings.max_prompt_chars:
-            return (400, {"error": {"type": "invalid_request", "message": "Prompt too long"}}, {}), payload, 0
+            return (400, {"error": {"type": "invalid_request", "message": "Prompt too long"}}, {}), payload, (0, 0)
         # Some OpenAI-style clients send null for "not set": drop it so the default applies.
         payload = {k: v for k, v in payload.items() if not (k in CAP_FIELDS and v is None)}
         for name in CAP_FIELDS:
             if name in payload and not _positive_int(payload[name]):
                 message = f"'{name}' must be a positive integer"
-                return (400, {"error": {"type": "invalid_request", "message": message}}, {}), payload, 0
+                return (400, {"error": {"type": "invalid_request", "message": message}}, {}), payload, (0, 0)
         caps = [payload[name] for name in CAP_FIELDS if name in payload]
         if not caps:
             # Always send a cap upstream: without one the worst case is unbounded
@@ -210,14 +215,30 @@ def create_app(
             refusal = 429, {"error": {"type": "rate_limited", "message": "Requests per minute exceeded"}}, {
                 "retry_after": key_limiter.retry_after(policy.name)
             }
-            return refusal, payload, 0
+            return refusal, payload, (0, 0)
         # Worst case: ~4 chars per prompt token (rounded up) plus the largest completion cap.
-        return None, payload, (prompt_chars + 3) // 4 + max(caps)
+        return None, payload, ((prompt_chars + 3) // 4, max(caps))
 
-    def budget_refusal(policy: KeyPolicy, reserved: int) -> tuple[int, dict, dict]:
-        left = budget.remaining(policy.name, policy.daily_tokens)
-        message = f"Daily token budget too low: {left} tokens left, this request may use up to {reserved}"
+    def budget_refusal(policy: KeyPolicy, needed: float, skipped: list[str] | None = None):
+        left = budget.remaining(policy.name, policy.daily_inr)
+        message = f"Daily budget too low: INR {left:.4f} left, this request may cost up to INR {needed:.4f}"
+        if skipped:
+            message = (f"Every affordable backend failed; skipped for the daily budget: {', '.join(skipped)}. "
+                       f"INR {left:.4f} left today")
         return 429, {"error": {"type": "budget_exhausted", "message": message}}, {}
+
+    def afford(policy: KeyPolicy, chain: list, worst: tuple[int, int]):
+        """Keep the backends whose worst case fits the budget left, and the hold to take.
+
+        Local backends cost INR 0, so an exhausted budget only takes hosted ones out of
+        the chain. The hold is the most expensive kept backend: any of them may answer.
+        """
+        left = budget.remaining(policy.name, policy.daily_inr)
+        costs = {b.name: b.cost_inr(*worst) for b in chain}
+        kept = [b for b in chain if costs[b.name] <= left]
+        skipped = [b.name for b in chain if costs[b.name] > left]
+        hold = max((costs[b.name] for b in kept), default=min(costs.values(), default=0.0))
+        return kept, skipped, hold
 
     def count_tokens(policy: KeyPolicy, backend: str, prompt_t: int, completion_t: int) -> None:
         metrics.TOKENS.labels(policy.name, backend, "prompt").inc(prompt_t)
@@ -251,12 +272,14 @@ def create_app(
         refusal, chain = pick_chain(payload, route_header, log)
         if refusal:
             return refusal
-        refusal, payload, reserved = admit(policy, payload)
+        refusal, payload, worst = admit(policy, payload)
         if refusal:
             return refusal
+        chain, skipped, reserved = afford(policy, chain, worst)
+        log.budget_skipped = skipped or None
         # Hold the worst case before calling the backend, with no await in between,
         # so concurrent requests cannot all pass a check only one of them fits.
-        if not budget.try_reserve(policy.name, reserved, policy.daily_tokens):
+        if not chain or not budget.try_reserve(policy.name, reserved, policy.daily_inr):
             return budget_refusal(policy, reserved)
 
         started = time.perf_counter()
@@ -274,12 +297,20 @@ def create_app(
             usage = usage if isinstance(usage, dict) else {}
             prompt_t = token_count(usage.get("prompt_tokens"))
             completion_t = token_count(usage.get("completion_tokens"))
-            budget.settle(policy.name, reserved, prompt_t + completion_t)
+            cost = backend_of[result.backend].cost_inr(prompt_t, completion_t)
+            budget.settle(policy.name, reserved, cost)
             count_tokens(policy, result.backend, prompt_t, completion_t)
-            log.prompt_tokens, log.completion_tokens = prompt_t, completion_t
+            metrics.COST.labels(policy.name, result.backend).inc(cost)
+            log.prompt_tokens, log.completion_tokens, log.cost_inr = prompt_t, completion_t, cost
         else:
             # No completion was returned, so nothing is charged.
             budget.release(policy.name, reserved)
+            if skipped and result.status_code >= 500:
+                # The affordable backends failed and the rest were over budget: say so,
+                # or the caller would never learn a hosted fallback was held back.
+                record(policy, result)
+                log_route(log, result)
+                return budget_refusal(policy, reserved, skipped)
 
         record(policy, result)
         log_route(log, result)
@@ -289,8 +320,10 @@ def create_app(
             **route_facts(result),
             "attempts": [a.__dict__ for a in result.attempts],
             "total_ms": total_ms,
-            "tokens_remaining_today": budget.remaining(policy.name, policy.daily_tokens),
+            "inr_remaining_today": round(budget.remaining(policy.name, policy.daily_inr), 6),
         }
+        if result.status_code == 200:
+            info["cost_inr"] = log.cost_inr
         if result.retry_after is not None:
             info["retry_after"] = result.retry_after
         return result.status_code, result.body, info
@@ -300,11 +333,14 @@ def create_app(
     ) -> Response:
         log.key, log.model, log.stream = policy.name, _requested_model(payload), True
         refusal, chain = pick_chain(payload, route_header, log)
-        reserved = 0
+        reserved, skipped = 0.0, []
         if refusal is None:
-            refusal, payload, reserved = admit(policy, payload)
-        if refusal is None and not budget.try_reserve(policy.name, reserved, policy.daily_tokens):
-            refusal = budget_refusal(policy, reserved)
+            refusal, payload, worst = admit(policy, payload)
+        if refusal is None:
+            chain, skipped, reserved = afford(policy, chain, worst)
+            log.budget_skipped = skipped or None
+            if not chain or not budget.try_reserve(policy.name, reserved, policy.daily_inr):
+                refusal = budget_refusal(policy, reserved)
         if refusal:
             status, body, info = refusal
             return JSONResponse(body, status_code=status, headers=_gateway_headers(info))
@@ -322,6 +358,9 @@ def create_app(
         log_route(log, result)
         if result.stream is None:
             budget.release(policy.name, reserved)  # no backend started, nothing to charge
+            if skipped and result.status_code >= 500:
+                status, body, info = budget_refusal(policy, reserved, skipped)
+                return JSONResponse(body, status_code=status)
             retry = {"Retry-After": str(result.retry_after)} if result.retry_after is not None else None
             return JSONResponse(result.body, status_code=result.status_code, headers=retry)
 
@@ -330,8 +369,11 @@ def create_app(
 
         def on_end(outcome: str, prompt_t: int, completion_t: int, estimated: bool) -> None:
             # Runs exactly once however the stream ends: swap the hold for what was used.
-            budget.settle(policy.name, reserved, prompt_t + completion_t)
+            cost = backend_of[backend].cost_inr(prompt_t, completion_t)
+            budget.settle(policy.name, reserved, cost)
             count_tokens(policy, backend, prompt_t, completion_t)
+            metrics.COST.labels(policy.name, backend).inc(cost)
+            log.cost_inr = cost
             metrics.STREAMS.labels(backend, outcome).inc()
             if estimated:
                 metrics.ESTIMATED_USAGE.labels(backend).inc()

@@ -7,7 +7,7 @@ import pytest
 
 from app.breaker import BackendHealth, is_failure
 from app.config import load_settings
-from tests.conftest import KEY, ok_body
+from tests.conftest import KEY, NO_PRICE, ok_body
 from tests.test_streaming import GOOD, ROLE, delta, sample, sse
 
 
@@ -347,7 +347,7 @@ async def test_retry_after_is_the_soonest_backend(make_client):
 def test_breaker_and_queue_settings_are_parsed(monkeypatch):
     backend = {"name": "x", "kind": "local", "base_url": "http://x/v1", "model": "m",
                "breaker_failures": 3, "breaker_cooldown_s": 10, "max_in_flight": 2}
-    monkeypatch.setenv("BACKENDS", json.dumps([backend, {**backend, "name": "y", "kind": "hosted"}]))
+    monkeypatch.setenv("BACKENDS", json.dumps([backend, {**backend, "name": "y", "kind": "hosted", **NO_PRICE}]))
     monkeypatch.setenv("GATEWAY_KEYS", '{"k":{"name":"demo"}}')
     x, _ = load_settings().backends
     assert (x.breaker_failures, x.breaker_cooldown_s, x.max_in_flight) == (3, 10, 2)

@@ -4,7 +4,7 @@ import json
 import pytest
 
 from app.config import load_settings
-from tests.conftest import KEY, make_settings
+from tests.conftest import KEY, NO_PRICE, make_settings
 from tests.test_streaming import GOOD, sse
 
 AUTH = {"Authorization": f"Bearer {KEY}"}
@@ -202,7 +202,7 @@ def test_bad_route_config_refuses_to_start(change, problem):
 
 def test_route_settings_are_parsed(monkeypatch):
     local = {"name": "ollama", "kind": "local", "base_url": "http://x/v1", "model": "m"}
-    hosted = {"name": "claude", "kind": "hosted", "base_url": "http://y/v1", "model": "m"}
+    hosted = {"name": "claude", "kind": "hosted", "base_url": "http://y/v1", "model": "m", **NO_PRICE}
     monkeypatch.setenv("BACKENDS", json.dumps([local, hosted]))
     monkeypatch.setenv("GATEWAY_KEYS", '{"k":{"name":"demo"}}')
     monkeypatch.setenv("ROUTES", '{"local": ["ollama"], "article": ["ollama", "claude"]}')
@@ -217,7 +217,7 @@ def test_route_settings_are_parsed(monkeypatch):
 @pytest.mark.parametrize("routes", ['{"x": "ab"}', '["a"]', '{"x": [1]}'])
 def test_routes_with_the_wrong_shape_refuse_to_start(monkeypatch, routes):
     # Without the shape check, "ab" would quietly become the chain ["a", "b"].
-    backends = [{"name": n, "kind": "hosted", "base_url": f"http://{n}/v1", "model": "m"} for n in "ab"]
+    backends = [{"name": n, "kind": "hosted", "base_url": f"http://{n}/v1", "model": "m", **NO_PRICE} for n in "ab"]
     monkeypatch.setenv("BACKENDS", json.dumps(backends))
     monkeypatch.setenv("GATEWAY_KEYS", '{"k":{"name":"demo"}}')
     monkeypatch.setenv("ROUTES", routes)

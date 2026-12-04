@@ -26,6 +26,11 @@ TOKENS = Counter(
     "Tokens used, from upstream usage fields",
     ["key", "backend", "kind"],
 )
+COST = Counter(
+    "tokengate_cost_inr_total",
+    "Spend in INR, from the answering backend's prices and its reported usage",
+    ["key", "backend"],
+)
 FIRST_TOKEN = Histogram(
     "tokengate_first_token_seconds",
     "Streaming: time from calling a backend to its first token",

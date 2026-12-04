@@ -10,7 +10,7 @@ An OpenAI-compatible LLM gateway in FastAPI. One endpoint in front of several mo
 flowchart LR
     C[Client<br/>Bearer key] --> A[Auth + validation]
     D[Demo page] --> DE["/demo/chat<br/>per-IP limit"] --> L
-    A --> L[Per-key RPM +<br/>daily token budget]
+    A --> L[Per-key RPM +<br/>daily budget in INR]
     L --> R[Router]
     R -->|1st| B1[Backend 1]
     R -.->|timeout / conn error / 429 / 5xx| B2[Backend 2]
@@ -23,8 +23,8 @@ flowchart LR
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. `model` picks the route; optional `X-TG-Route` header (see [Routes](#routes)). Adds `X-TokenGate-Backend`, `X-TokenGate-Fallback`, `X-TG-Route-Used`, after a fallback `X-TG-Fallback-Reason`, and `X-TG-Dropped-Params` when the backend that answered didn't receive some of your fields (see `drop_params`). |
-| `POST /demo/chat` | Used by the demo page. Body `{"prompt": "..."}`. Uses the `demo` key policy server-side, per-IP limit, `max_tokens` capped at 400. Response includes a `gateway` object: backend, every attempt with outcome and latency, total ms, tokens left today. |
+| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. `model` picks the route; optional `X-TG-Route` header (see [Routes](#routes)). Adds `X-TokenGate-Backend`, `X-TokenGate-Fallback`, `X-TG-Route-Used`, after a fallback `X-TG-Fallback-Reason`, `X-TG-Dropped-Params` when the backend that answered didn't receive some of your fields (see `drop_params`), and, for a non-streamed reply, `X-TG-Cost-INR` (see [Cost and budget](#cost-and-budget)). |
+| `POST /demo/chat` | Used by the demo page. Body `{"prompt": "..."}`. Uses the `demo` key policy server-side, per-IP limit, `max_tokens` capped at 400. Response includes a `gateway` object: backend, every attempt with outcome and latency, total ms, cost, budget left today in INR. |
 | `GET /` | Demo page |
 | `GET /metrics` | Prometheus metrics |
 | `GET /healthz` | Liveness and configured backend names |
@@ -37,7 +37,7 @@ flowchart LR
 | `ROUTES` | JSON object: model name → backend names, tried in order: `{"local": ["ollama"], "article": ["ollama", "claude"]}`. Unset: every request uses all `BACKENDS` in order, whatever `model` it names. |
 | `DEFAULT_ROUTE` | Route for requests with no `model` (default `default`) |
 | `TG_MODE` | `local-first` (default) or `hosted-only`, which drops `local` backends from every route |
-| `GATEWAY_KEYS` | **Required.** JSON object: `{"<key>": {"name": "demo", "rpm": 20, "daily_tokens": 50000}}` |
+| `GATEWAY_KEYS` | **Required.** JSON object: `{"<key>": {"name": "demo", "rpm": 20, "daily_inr": 50}}`. `daily_inr` is the key's spend per UTC day (default 10); local calls are free. The old `daily_tokens` field is refused at startup |
 | `DEMO_KEY_NAME` | Policy name the demo page uses (default `demo`) |
 | `DEMO_IP_RPM` | Demo requests per minute per visitor IP (default 5) |
 | `MAX_PROMPT_CHARS` | Max total prompt characters (default 4000) |
@@ -58,6 +58,19 @@ Optional fields per backend:
 | `breaker_failures` | 5 | Failures in a row that open this backend's circuit breaker |
 | `breaker_cooldown_s` | 30 | How long an open breaker skips the backend before letting one trial call through |
 | `max_in_flight` | no limit | Calls at once; above it the backend is skipped (load shedding). A stream counts until it ends |
+| `price_in_inr_per_mtok`, `price_out_inr_per_mtok` | 0 for `local`; **required** for `hosted` | INR per million prompt and completion tokens. A hosted backend without prices refuses to start: it would spend money the budget can't see |
+
+## Cost and budget
+
+Each call's cost is the answering backend's prices times the usage it reported. It appears as `X-TG-Cost-INR` on non-streamed replies (a stream's headers leave before its usage arrives), as `cost_inr` in the request log, and in the metric `tokengate_cost_inr_total{key, backend}`.
+
+Each key has a daily budget in INR (`daily_inr`). Before calling a backend, the gateway holds the request's worst case (prompt estimate plus the completion cap, at the backend's prices) and swaps it for the real cost afterwards, so concurrent requests can't overspend. Local backends cost INR 0, so an exhausted budget only removes hosted backends from the route:
+
+| Situation | Result |
+|---|---|
+| The local backend answers, hosted is over budget | `200`; the log's `budget_skipped` lists the hosted backends |
+| The local backend fails, hosted is over budget | `429 budget_exhausted`, naming the skipped backends |
+| No backend in the route fits the budget | `429 budget_exhausted` |
 
 ## Circuit breaker and queue depth
 
@@ -108,6 +121,7 @@ Every request to `/v1/chat/completions` and `/demo/chat` writes one JSON line to
 
 - `X-Request-ID`: send one (letters, digits, `.`, `_`, `-`, up to 64) to follow a call across services; otherwise the gateway makes one. Either way it comes back in the response header.
 - `ttft_ms` (streams): from the request arriving to the first token, including failed attempts.
+- `cost_inr`: the call's cost in INR (0 for local). `budget_skipped`: backends left out because their worst case didn't fit the key's budget. (Added after the example line above was captured.)
 - Never logged: prompt text, replies, API keys (only the key's policy name), client IP addresses.
 
 ## Local model (Ollama)
@@ -133,8 +147,8 @@ pip install -r requirements-dev.txt
 pytest
 
 export GEMINI_API_KEY=...        # your provider key, never committed
-export BACKENDS='[{"name":"primary","kind":"hosted","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":15}]'
-export GATEWAY_KEYS='{"sk-local":{"name":"demo","rpm":20,"daily_tokens":50000}}'
+export BACKENDS='[{"name":"primary","kind":"hosted","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":15,"price_in_inr_per_mtok":<price>,"price_out_inr_per_mtok":<price>}]'
+export GATEWAY_KEYS='{"sk-local":{"name":"demo","rpm":20,"daily_inr":50}}'
 uvicorn app.main:app_factory --factory --port 8080
 ```
 
@@ -167,8 +181,8 @@ Not deployed yet. The `Dockerfile` builds the image; the planned host is Google 
 - **Ordered fallback, not load balancing.** The first backend is the preferred one (cheapest or fastest, e.g. a local GPU later). Others exist only for availability, so order is the simplest correct policy.
 - **No fallback on other 4xx.** A 400 means the request is wrong; retrying elsewhere wastes a call and hides the bug. Timeouts, connection errors, 429 and 5xx indicate the *backend* is the problem.
 - **A backend refusing our own key (401 or 403) falls back.** That key is the gateway's configuration, not the caller's, so the caller never sees the provider's 401. The attempt shows as `auth_rejected` and counts toward the circuit breaker, because a wrong key never fixes itself. If no backend is left: `502 gateway_misconfigured`.
-- **In-memory limits.** Sliding-window RPM and a daily token budget (counted from the upstream `usage` field, or estimated for incomplete streams) live in the process. This is correct only with a single instance. Scaling out means moving this state to Redis.
-- **Demo key stays server-side.** The browser calls `/demo/chat`; the gateway applies the demo policy itself, so no API key ships to the client. Abuse is bounded by the per-IP limit, the per-key RPM and the daily token budget.
+- **In-memory limits.** Sliding-window RPM and a daily INR budget (priced from the upstream `usage` field, or estimated for incomplete streams) live in the process. This is correct only with a single instance. Scaling out means moving this state to Redis.
+- **Demo key stays server-side.** The browser calls `/demo/chat`; the gateway applies the demo policy itself, so no API key ships to the client. Abuse is bounded by the per-IP limit, the per-key RPM and the daily budget.
 - **Constant-time key comparison** (`hmac.compare_digest`) when checking the bearer key.
 
 ## Known limits

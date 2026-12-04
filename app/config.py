@@ -12,10 +12,15 @@ BACKENDS: JSON list. Each entry:
     breaker_failures       failures in a row that open its circuit breaker (default 5)
     breaker_cooldown_s     how long an open breaker skips it before one trial call (default 30)
     max_in_flight          calls at once before it is skipped (default: no limit)
+    drop_params            request fields this backend refuses, removed before sending
+    price_in_inr_per_mtok, price_out_inr_per_mtok
+                           INR per million prompt / completion tokens. Required for hosted
+                           backends; local ones default to 0 (free)
 Any OpenAI-compatible server works (vLLM, Ollama, Gemini's OpenAI endpoint, OpenAI).
 
 GATEWAY_KEYS: JSON object mapping API key -> policy:
-  {"sk-demo-123": {"name": "demo", "rpm": 10, "daily_tokens": 20000}}
+  {"sk-demo-123": {"name": "demo", "rpm": 10, "daily_inr": 50}}
+  daily_inr: the key's daily budget in INR (default 10). Local calls cost nothing.
 
 ROUTES: JSON object mapping a model name to its fallback chain of backend names:
   {"local": ["ollama"], "article": ["ollama", "claude"]}
@@ -61,13 +66,21 @@ class BackendConfig:
     # Request fields this backend refuses (e.g. Claude 5.5 answers 400 to `temperature`).
     # Removed from the request sent to this backend only; the caller is told in a header.
     drop_params: tuple[str, ...] = ()
+    # INR per million tokens. Cost lives in config because prices change and differ per
+    # deployment; the budget can only count what it is told.
+    price_in_inr_per_mtok: float = 0.0
+    price_out_inr_per_mtok: float = 0.0
+
+    def cost_inr(self, prompt_tokens: int, completion_tokens: int) -> float:
+        return (prompt_tokens * self.price_in_inr_per_mtok
+                + completion_tokens * self.price_out_inr_per_mtok) / 1_000_000
 
 
 @dataclass(frozen=True)
 class KeyPolicy:
     name: str
     rpm: int = 10
-    daily_tokens: int = 20_000
+    daily_inr: float = 10.0  # hosted spend per UTC day; local calls are free
 
 
 @dataclass(frozen=True)
@@ -158,6 +171,7 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
                 breaker_cooldown_s=float(item.get("breaker_cooldown_s", 30)),
                 max_in_flight=None if item.get("max_in_flight") is None else int(item["max_in_flight"]),
                 drop_params=_parse_drop_params(item),
+                **_parse_prices(item),
             )
         )
     return out
@@ -180,15 +194,30 @@ def _parse_drop_params(item: dict) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _parse_prices(item: dict) -> dict:
+    names = ("price_in_inr_per_mtok", "price_out_inr_per_mtok")
+    if item.get("kind") == "hosted" and any(n not in item for n in names):
+        # A hosted backend with no price would spend money the budget can't see.
+        raise ValueError(f"backend {item.get('name')}: hosted backends need {names[0]} and {names[1]}")
+    prices = {n: float(item.get(n, 0)) for n in names}
+    if any(v < 0 for v in prices.values()):
+        raise ValueError(f"backend {item.get('name')}: a price can't be negative")
+    return prices
+
+
 def _parse_keys(raw: str) -> dict[str, KeyPolicy]:
     items = json.loads(raw)
     if not isinstance(items, dict) or not items:
         raise ValueError("GATEWAY_KEYS must be a non-empty JSON object")
+    for p in items.values():
+        if "daily_tokens" in p:
+            # Ignoring the old field would silently put the key on the default budget.
+            raise ValueError(f"key {p.get('name')}: daily_tokens was replaced by daily_inr (INR per day)")
     return {
         key: KeyPolicy(
             name=p["name"],
             rpm=int(p.get("rpm", 10)),
-            daily_tokens=int(p.get("daily_tokens", 20_000)),
+            daily_inr=float(p.get("daily_inr", 10)),
         )
         for key, p in items.items()
     }

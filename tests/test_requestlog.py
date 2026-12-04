@@ -56,7 +56,7 @@ async def test_prompt_reply_and_key_are_never_logged(make_client):
     ids=["no-key", "bad-body", "budget"],
 )
 async def test_refusals_are_logged_with_error_type(make_client, headers, body, status, error):
-    client, lines = await logged(make_client, {"a": 200}, daily_tokens=100)
+    client, lines = await logged(make_client, {"a": 200}, daily_inr=100)
     r = await client.post("/v1/chat/completions", json=body, headers=headers)
     entry = only(lines)
     assert (r.status_code, entry["status"], entry["error"]) == (status, status, error)

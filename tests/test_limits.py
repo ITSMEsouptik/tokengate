@@ -1,6 +1,6 @@
 import random
 
-from app.limits import DailyTokenBudget, SlidingWindowLimiter
+from app.limits import DailyBudget, SlidingWindowLimiter
 
 
 def test_window_slides():
@@ -14,7 +14,7 @@ def test_window_slides():
 
 def test_budget_resets_on_new_day():
     day = ["2026-11-28"]
-    b = DailyTokenBudget(today=lambda: day[0])
+    b = DailyBudget(today=lambda: day[0])
     b.add("k", 90)
     assert b.remaining("k", 100) == 10
     day[0] = "2026-11-29"
@@ -51,7 +51,7 @@ def test_refused_requests_do_not_create_entries():
 
 def test_old_days_are_dropped_from_the_budget():
     day = ["2026-11-28"]
-    b = DailyTokenBudget(today=lambda: day[0])
+    b = DailyBudget(today=lambda: day[0])
     for i in range(100):
         b.add(f"key-{i}", 10)
     assert b.size == 100
@@ -62,7 +62,7 @@ def test_old_days_are_dropped_from_the_budget():
 
 
 def test_reading_the_budget_does_not_create_entries():
-    b = DailyTokenBudget(today=lambda: "2026-11-28")
+    b = DailyBudget(today=lambda: "2026-11-28")
     assert b.remaining("never-used", 100) == 100
     assert b.size == 0
 
