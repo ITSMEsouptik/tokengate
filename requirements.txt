@@ -1,4 +1,7 @@
 fastapi>=0.110
+# FastAPI depends on opentelemetry-api; 1.46.0 (2026-12) breaks every request: a TypeError in
+# fastapi/telemetry with fastapi 0.165.1, a silent hang with 0.165.0. Lift when fixed upstream.
+opentelemetry-api<1.46
 uvicorn[standard]>=0.29
 httpx>=0.27
 prometheus_client>=0.20
