@@ -81,3 +81,12 @@ async def test_a_rejected_key_is_not_hidden_by_a_later_failure(make_client, stre
     error = r.json()["error"]
     assert error["type"] == "gateway_misconfigured"
     assert "'a'" in error["message"] and "'b' (connect_error)" in error["message"]
+
+
+async def test_every_refused_key_is_named_and_the_cause_is_not_repeated(make_client):
+    # LIMITS L-085: with two refused keys the second one used to vanish from the message.
+    bad = recorded("claude-sonnet", "bad_key")
+    client, _ = await make_client({"a": bad, "b": bad})
+    message = (await post(client)).json()["error"]["message"]
+    assert "backend 'a'" in message and "'b' (auth_rejected)" in message
+    assert "'a' (auth_rejected)" not in message
