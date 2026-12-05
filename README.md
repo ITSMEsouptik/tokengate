@@ -42,7 +42,7 @@ flowchart LR
 | `GATEWAY_KEYS` | **Required.** JSON object: `{"<key>": {"name": "demo", "rpm": 20, "daily_inr": 50}}`. `daily_inr` is the key's spend per UTC day (default 10); local calls are free. The old `daily_tokens` field is refused at startup |
 | `DEMO_KEY_NAME` | Policy name the demo page uses (default `demo`) |
 | `DEMO_IP_RPM` | Demo requests per minute per visitor IP (default 5) |
-| `MAX_PROMPT_CHARS` | Max total prompt characters (default 4000) |
+| `MAX_PROMPT_CHARS` | Max total prompt characters (default 4000). Text only: string contents and the `text` parts of list contents; images don't count here. Each image adds 1,600 tokens to the request's worst case held against the budget |
 | `TRUSTED_PROXY_HOPS` | Reverse proxies you run in front of the app (default 0). With 0, `X-Forwarded-For` is ignored and the socket peer is the visitor; with N, the Nth entry from the right is. Set it to match your platform, or all demo visitors share one per-IP limit. |
 | `DEFAULT_MAX_TOKENS` | Completion cap sent upstream when the client sends none (default 1024). The demo always uses 400. |
 | `DATABASE_URL` | Postgres for the call log (see [Call log](#call-log-postgres)). Unset: no table, stdout only. Holds a password: keep it in `.env`; it is never printed |

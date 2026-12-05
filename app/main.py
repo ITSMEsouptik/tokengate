@@ -57,8 +57,35 @@ class _RelayResponse(StreamingResponse):
                 await self.session.close()
 
 
+# Prompt tokens held per attached image. Hosted models bill images by size; Anthropic
+# scales large ones down to about 1,600 tokens. Held against the budget, not the length limit.
+IMAGE_TOKENS = 1_600
+
+
 def _prompt_chars(messages: list) -> int:
-    return sum(len(str(m.get("content", ""))) for m in messages if isinstance(m, dict))
+    """Characters of prompt text: string contents and the text parts of list contents.
+
+    Other parts (images) count 0: their base64 data is not text, and counting it refused
+    every request with an image as "Prompt too long".
+    """
+    total = 0
+    for m in messages:
+        content = m.get("content") if isinstance(m, dict) else None
+        if isinstance(content, str):
+            total += len(content)
+        elif isinstance(content, list):
+            total += sum(len(p["text"]) for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+        elif content is not None:
+            total += len(str(content))
+    return total
+
+
+def _images(messages: list) -> int:
+    return sum(
+        1
+        for m in messages if isinstance(m, dict) and isinstance(m.get("content"), list)
+        for p in m["content"] if isinstance(p, dict) and p.get("type") == "image_url"
+    )
 
 
 def _gateway_headers(info: dict) -> dict:
@@ -269,8 +296,10 @@ def create_app(
                 "retry_after": key_limiter.retry_after(policy.name)
             }
             return refusal, payload, (0, 0)
-        # Worst case: ~4 chars per prompt token (rounded up) plus the largest completion cap.
-        return None, payload, ((prompt_chars + 3) // 4, max(caps))
+        # Worst case: ~4 chars per prompt token (rounded up), plus each image, plus the
+        # largest completion cap.
+        prompt_tokens = (prompt_chars + 3) // 4 + IMAGE_TOKENS * _images(messages)
+        return None, payload, (prompt_tokens, max(caps))
 
     def budget_refusal(policy: KeyPolicy, needed: float, skipped: list[str] | None = None):
         left = budget.remaining(policy.name, policy.daily_inr)
