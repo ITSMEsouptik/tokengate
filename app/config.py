@@ -42,6 +42,7 @@ DEFAULT_MAX_TOKENS: completion cap sent upstream when the client sends none (def
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -194,14 +195,19 @@ def _parse_drop_params(item: dict) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _finite_non_negative(value: float) -> bool:
+    return math.isfinite(value) and value >= 0
+
+
 def _parse_prices(item: dict) -> dict:
     names = ("price_in_inr_per_mtok", "price_out_inr_per_mtok")
     if item.get("kind") == "hosted" and any(n not in item for n in names):
         # A hosted backend with no price would spend money the budget can't see.
         raise ValueError(f"backend {item.get('name')}: hosted backends need {names[0]} and {names[1]}")
     prices = {n: float(item.get(n, 0)) for n in names}
-    if any(v < 0 for v in prices.values()):
-        raise ValueError(f"backend {item.get('name')}: a price can't be negative")
+    # json.loads accepts NaN and Infinity, and `nan < 0` is False: check for finite too.
+    if not all(_finite_non_negative(v) for v in prices.values()):
+        raise ValueError(f"backend {item.get('name')}: a price must be a finite number, 0 or more")
     return prices
 
 
@@ -213,6 +219,9 @@ def _parse_keys(raw: str) -> dict[str, KeyPolicy]:
         if "daily_tokens" in p:
             # Ignoring the old field would silently put the key on the default budget.
             raise ValueError(f"key {p.get('name')}: daily_tokens was replaced by daily_inr (INR per day)")
+        if not _finite_non_negative(float(p.get("daily_inr", 10))):
+            # -5 would act as 0, NaN would fail every check, Infinity is no cap at all.
+            raise ValueError(f"key {p.get('name')}: daily_inr must be a finite number, 0 or more")
     return {
         key: KeyPolicy(
             name=p["name"],
