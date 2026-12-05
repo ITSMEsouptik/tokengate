@@ -86,6 +86,17 @@ async def test_local_failure_with_hosted_over_budget_is_a_429_that_says_so(make_
     assert error["type"] == "budget_exhausted" and "claude" in error["message"]
 
 
+async def test_streamed_local_failure_with_hosted_over_budget_is_a_429_that_says_so(make_client):
+    # The streamed path has its own copy of this branch; without it the caller would get a
+    # 502 and never learn a hosted fallback was held back for the budget.
+    client, fake = await make_client({"local": 500, "claude": 200}, kinds={"local": "local"},
+                                     options={"local": FREE}, daily_inr=1)
+    r = await post(client, max_tokens=50, stream=True)
+    assert r.status_code == 429 and fake.calls == ["local.test"]
+    error = r.json()["error"]
+    assert error["type"] == "budget_exhausted" and "claude" in error["message"]
+
+
 async def test_the_hold_is_the_most_expensive_affordable_backend(make_client):
     # Two hosted backends; any of them may answer, so the hold must cover the dearest.
     # a's worst case is 5 INR (0.1 per output token), b's is 51 (1 per token): the first
