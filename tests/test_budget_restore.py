@@ -127,3 +127,69 @@ async def test_without_a_call_log_there_is_nothing_to_restore():
     async with Gateway(None, {"a": 200}, daily_inr=20) as gw:
         assert gw.app.state.budget_restored.is_set()
         assert (await gw.post(max_tokens=5)).status_code == 200
+
+
+# ---- the UTC day boundary (found by 0027's learning layer) ---------------------------
+
+class Clock:
+    """A settable 'now' for app.main and app.limits, which read datetime.now(UTC)."""
+
+    def __init__(self, monkeypatch, start):
+        import app.limits as limits_module
+        self.now = start
+        clock = self
+
+        class Fixed(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.now
+
+        monkeypatch.setattr(main_module, "datetime", Fixed)
+        monkeypatch.setattr(limits_module, "datetime", Fixed)
+
+
+async def test_a_restore_that_returns_after_midnight_does_not_charge_yesterday(monkeypatch):
+    # Before: the query for 5 December returned at 00:00:01 on the 6th, and its 16 INR
+    # were added to the 6th: 4 of 20 left on a fresh day.
+    clock = Clock(monkeypatch, datetime(2026, 12, 5, 23, 59, 59, tzinfo=UTC))
+
+    class SlowWriter(SpendWriter):
+        async def spent_today(self, since):
+            spent = await super().spent_today(since)
+            if clock.now.day == 5:
+                clock.now += timedelta(seconds=2)  # the query took 2 s, across midnight
+            return spent
+
+    writer = SlowWriter()
+    writer.rows.append({"ts": datetime(2026, 12, 5, 12, 0, tzinfo=UTC), "key": "demo", "cost_inr": 16.0})
+    async with Gateway(writer, {"a": 200}, daily_inr=20) as gw:
+        await gw.restored()
+        assert (await gw.post(max_tokens=5)).status_code == 200  # the 6th starts with all 20
+
+
+async def test_a_restore_retried_across_midnight_reads_the_new_day(monkeypatch):
+    monkeypatch.setattr(main_module, "RESTORE_RETRY_S", 0.01)
+    clock = Clock(monkeypatch, datetime(2026, 12, 5, 23, 59, 59, tzinfo=UTC))
+    writer = SpendWriter()
+    writer.rows.append({"ts": datetime(2026, 12, 5, 12, 0, tzinfo=UTC), "key": "demo", "cost_inr": 16.0})
+    writer.down = True
+    async with Gateway(writer, {"a": 200}, daily_inr=20) as gw:
+        await asyncio.sleep(0.05)
+        clock.now = datetime(2026, 12, 6, 0, 0, 5, tzinfo=UTC)  # still down at midnight
+        writer.down = False
+        await gw.restored()
+        assert (await gw.post(max_tokens=5)).status_code == 200
+
+
+async def test_the_restore_waits_between_retries(monkeypatch):
+    monkeypatch.setattr(main_module, "RESTORE_RETRY_S", 0.1)
+    tries = []
+
+    class Down(SpendWriter):
+        async def spent_today(self, since):
+            tries.append(since)
+            raise ConnectionError("database down")
+
+    async with Gateway(Down(), {"a": 200}, daily_inr=20):
+        await asyncio.sleep(0.35)
+    assert 2 <= len(tries) <= 6  # about one try per 0.1 s, not a busy loop

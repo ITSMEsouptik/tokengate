@@ -215,6 +215,10 @@ def create_app(
                 logger.exception("budget restore from the call log failed; retrying")
                 await asyncio.sleep(RESTORE_RETRY_S)
                 continue
+            if datetime.now(UTC).date() != since.date():
+                # The answer is for a day that ended while the query ran: charging it to
+                # the new day would take yesterday's spend from today's budget. Ask again.
+                continue
             # Nothing hosted has run in this process yet, so nothing is counted twice.
             for name, amount in spent.items():
                 budget.add(name, amount)
