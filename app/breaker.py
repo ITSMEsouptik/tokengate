@@ -97,6 +97,12 @@ class BackendHealth:
         self.in_flight -= 1
         metrics.IN_FLIGHT.labels(self.name).set(self.in_flight)
 
+    def skipping(self) -> bool:
+        """Would admit() skip this backend for its breaker right now? Changes nothing."""
+        if self.state == "open":
+            return self.clock() - self.opened_at < self.cooldown_s
+        return self.state == "half_open" and self.trial_running
+
     def retry_after(self) -> int:
         """Seconds until this backend may be tried again (at least 1)."""
         if self.state == "open":
