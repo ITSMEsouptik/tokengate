@@ -151,7 +151,10 @@ def test_a_local_backend_defaults_to_free(monkeypatch):
 
 @pytest.mark.parametrize("backend", [
     {"price_in_inr_per_mtok": None}, {"price_out_inr_per_mtok": None}, {"price_in_inr_per_mtok": -1},
-], ids=["no-input-price", "no-output-price", "negative"])
+    # json.loads accepts NaN and Infinity. A NaN price makes every cost NaN, and
+    # `NaN <= left` is False, so the backend would be skipped on every request, silently.
+    {"price_in_inr_per_mtok": float("nan")}, {"price_out_inr_per_mtok": float("inf")},
+], ids=["no-input-price", "no-output-price", "negative", "nan", "infinite"])
 def test_a_hosted_backend_without_valid_prices_refuses_to_start(monkeypatch, backend):
     # A hosted backend with no price would spend money the budget can't see.
     b = {"name": "c", "kind": "hosted", "base_url": "http://c/v1", "model": "m",
@@ -166,3 +169,10 @@ def test_old_daily_tokens_setting_refuses_to_start(monkeypatch):
     # The budget unit changed; silently ignoring the old field would leave keys on a default.
     with pytest.raises(ValueError, match="daily_inr"):
         _load(monkeypatch, policy={"daily_tokens": 20000})
+
+
+@pytest.mark.parametrize("daily_inr", [-5, float("nan"), float("inf")], ids=["negative", "nan", "infinite"])
+def test_a_budget_that_is_not_a_finite_non_negative_number_refuses_to_start(monkeypatch, daily_inr):
+    # -5 silently behaved like 0; NaN made every check fail; Infinity is no cap at all.
+    with pytest.raises(ValueError, match="daily_inr"):
+        _load(monkeypatch, policy={"daily_inr": daily_inr})
