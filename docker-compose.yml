@@ -1,0 +1,64 @@
+# TokenGate on the PC (milestone C9): gateway, Postgres for the call log, Prometheus.
+# Ollama runs on the host, outside Compose, and is reached at host.docker.internal.
+#
+#   cp .env.example .env    # then fill in the secrets
+#   docker compose up -d --build
+#
+# Ports are bound to 127.0.0.1: other programs on this PC (Brain, Lattice) can call the
+# gateway; nothing else on the network can.
+name: tokengate
+
+services:
+  gateway:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - deploy/tokengate.env   # routes, backends, keys' policies: no secrets
+      - .env                   # secrets: provider keys, gateway keys, database password
+    environment:
+      DATABASE_URL: postgresql://tokengate:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/tokengate
+      PORT: "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Ollama on the host (Linux needs this line)
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # Liveness, not readiness: restarting the gateway can't fix a stopped Ollama.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tokengate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: tokengate
+    volumes:
+      - pgdata:/var/lib/postgresql/data   # the call log survives restarts and rebuilds
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tokengate -d tokengate"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"   # not public (milestone: metrics are not public)
+    depends_on:
+      - gateway
+
+volumes:
+  pgdata:
+  promdata:

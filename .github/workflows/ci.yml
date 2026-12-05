@@ -44,3 +44,30 @@ jobs:
         run: pytest -q -rs  # -rs lists skipped tests, so a silently skipped Postgres run shows
         env:
           TEST_DATABASE_URL: postgresql://tg:tg@localhost:5432/tg_test
+
+  # The Compose stack (milestone C9) built and run for real: there is no Docker on the
+  # dev PC yet, and this is where the image is built from the lock file.
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: "Secrets for CI (dummies; the Claude key is invalid on purpose)"
+        run: |
+          {
+            echo "ANTHROPIC_API_KEY=ci-invalid-key"
+            echo "POSTGRES_PASSWORD=ci-password"
+            echo 'GATEWAY_KEYS={"ci-smoke-key":{"name":"ci","rpm":60,"daily_inr":5}}'
+          } > .env
+      - name: Build and start
+        run: docker compose up -d --build --wait
+      - name: Smoke test
+        run: deploy/smoke.sh
+        env:
+          SMOKE_KEY: ci-smoke-key
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 200
+      - name: Stop
+        if: always()
+        run: docker compose down -v

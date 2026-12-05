@@ -166,6 +166,22 @@ export ROUTES='{"local": ["local"], "default": ["local", "hosted"]}'
 - `qwen3-vl:8b` reasons before answering. Its reasoning arrives in `delta.reasoning` and uses up `max_tokens`, so a small `max_tokens` can return an empty answer.
 - With a reasoning model, the first token that ends the fallback window may be a reasoning token.
 
+## Run as a service (Docker Compose)
+
+`docker-compose.yml` runs the gateway, Postgres for the call log and Prometheus, each with `restart: unless-stopped`. Ollama stays on the host and is reached at `host.docker.internal`.
+
+```bash
+cp .env.example .env            # fill in ANTHROPIC_API_KEY, POSTGRES_PASSWORD and GATEWAY_KEYS
+docker compose up -d --build    # gateway on 127.0.0.1:8080, Prometheus on 127.0.0.1:9090
+deploy/smoke.sh                 # with SMOKE_KEY=<one of your gateway keys>
+```
+
+- Configuration without secrets is in `deploy/tokengate.env`: backends, routes (including `tokengate`, the model name Lattice sends) and the Claude concurrency limit. Check the Claude prices there before use; they are placeholders.
+- Secrets live only in `.env`, which git ignores.
+- Ports are bound to 127.0.0.1, so only programs on the same machine can reach them.
+- The call log lives in the `pgdata` volume, so budgets survive restarts and rebuilds.
+- CI builds and starts the same stack on every push and runs `deploy/smoke.sh` against it. The smoke test checks health, the budget restore from Postgres, the routes, a call reaching the call log, Prometheus scraping the gateway, and the restore again after a gateway restart.
+
 ## Gate checks (milestone v0.2.0)
 
 Each check is a script that starts a real gateway process (and, where needed, a fake backend with a fixed latency) and prints `PASS` or `FAIL`:
