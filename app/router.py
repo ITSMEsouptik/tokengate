@@ -126,7 +126,7 @@ def _dropped(backend: BackendConfig, payload: dict) -> list[str]:
     return [p for p in backend.drop_params if p in payload]
 
 
-def _request_parts(backend: BackendConfig, payload: dict, stream: bool) -> dict:
+def _request_parts(backend: BackendConfig, payload: dict, stream: bool, context: dict | None = None) -> dict:
     # Drop refused fields from the caller's request only: the operator's extra_body is
     # deliberate config and still applies. extra_body comes before model and stream, so
     # it can never override them.
@@ -135,6 +135,9 @@ def _request_parts(backend: BackendConfig, payload: dict, stream: bool) -> dict:
     headers = {"Content-Type": "application/json"}
     if backend.api_key:
         headers["Authorization"] = f"Bearer {backend.api_key}"
+    if backend.tokengate and context:
+        # Only another TokenGate gets the caller's context: tag and trace reach its call log.
+        headers.update(context)
     return {
         "url": f"{backend.base_url}/chat/completions",
         "json": body,
@@ -142,6 +145,19 @@ def _request_parts(backend: BackendConfig, payload: dict, stream: bool) -> dict:
         # The total deadline is enforced with asyncio; httpx only needs its own connect limit.
         "timeout": httpx.Timeout(backend.timeout_s, connect=backend.connect_timeout_s),
     }
+
+
+def _budget_refusal(backend: BackendConfig, resp: httpx.Response) -> dict | None:
+    """The body of an upstream TokenGate's budget 429, or None for any other reply.
+
+    Only a backend marked as a TokenGate speaks for a budget: from a provider, a 429
+    shaped like ours is still a rate limit.
+    """
+    if not backend.tokengate or resp.status_code != 429:
+        return None
+    body = _json_object(resp)
+    error = body.get("error") if body else None
+    return body if isinstance(error, dict) and error.get("type") == "budget_exhausted" else None
 
 
 def _all_skipped(attempts: list[Attempt], skipped: list[BackendHealth]) -> RouteResult:
@@ -184,7 +200,7 @@ class Router:
             metrics.observe_attempt(backend.name, skip, None)
         return health, skip, trial
 
-    async def chat(self, payload: dict, chain: list[BackendConfig]) -> RouteResult:
+    async def chat(self, payload: dict, chain: list[BackendConfig], context: dict | None = None) -> RouteResult:
         attempts: list[Attempt] = []
         last_error: dict = {"error": {"type": "no_backend", "message": "No backend available"}}
         last_status = 503
@@ -198,9 +214,10 @@ class Router:
             started = time.perf_counter()
             data: dict | None = None
             finish = None  # finish_reason of an empty reply, for the error message
+            refusal: dict | None = None  # an upstream TokenGate's budget 429
             try:
                 async with asyncio.timeout(backend.timeout_s):
-                    resp = await self.client.post(**_request_parts(backend, payload, stream=False))
+                    resp = await self.client.post(**_request_parts(backend, payload, False, context))
             except (httpx.TimeoutException, TimeoutError):
                 outcome, status = "timeout", 504
             except httpx.TransportError:
@@ -212,6 +229,10 @@ class Router:
             else:
                 status = resp.status_code
                 outcome = "ok" if status < 400 else f"http_{status}"
+                refusal = _budget_refusal(backend, resp)
+                if refusal is not None:
+                    # The upstream gateway's budget said no: an answer, not a broken backend.
+                    outcome = "budget_exhausted"
                 if status in AUTH_REJECTED:
                     outcome, status = "auth_rejected", 502
                 if outcome == "ok":
@@ -240,13 +261,15 @@ class Router:
                 return RouteResult(status, _error_body(resp), None, attempts)
 
             last_status = 502 if status >= 500 else status
-            last_error = _last_error(backend.name, outcome, finish)
+            last_error = refusal if refusal is not None else _last_error(backend.name, outcome, finish)
 
         if skipped and len(skipped) == len(attempts):
             return _all_skipped(attempts, skipped)
         return _failed(last_status, last_error, attempts)
 
-    async def open_stream(self, payload: dict, chain: list[BackendConfig]) -> RouteResult:
+    async def open_stream(
+        self, payload: dict, chain: list[BackendConfig], context: dict | None = None
+    ) -> RouteResult:
         """Try backends until one produces a first token. On success `result.stream` is set."""
         attempts: list[Attempt] = []
         last_error: dict = {"error": {"type": "no_backend", "message": "No backend available"}}
@@ -263,14 +286,20 @@ class Router:
             first_limit = min(backend.first_token_timeout_s or backend.timeout_s, backend.timeout_s)
             resp = stream = None
             error_body = None
+            refusal: dict | None = None  # an upstream TokenGate's budget 429
             try:
                 async with asyncio.timeout(first_limit):
-                    parts = _request_parts(backend, payload, stream=True)
+                    parts = _request_parts(backend, payload, True, context)
                     resp = await self.client.send(self.client.build_request("POST", **parts), stream=True)
                     if resp.status_code in AUTH_REJECTED:
                         outcome, status = "auth_rejected", 502
                     elif resp.status_code >= 400:
                         outcome, status = f"http_{resp.status_code}", resp.status_code
+                        if backend.tokengate and status == 429:
+                            await resp.aread()
+                            refusal = _budget_refusal(backend, resp)
+                            if refusal is not None:
+                                outcome = "budget_exhausted"
                         if not _retryable(status):
                             await resp.aread()
                             error_body = _error_body(resp)
@@ -319,7 +348,8 @@ class Router:
                 return RouteResult(status, error_body, None, attempts)
 
             last_status = 502 if status >= 500 else status
-            last_error = _last_error(backend.name, outcome, stream.finish_reason if stream else None)
+            finish = stream.finish_reason if stream else None
+            last_error = refusal if refusal is not None else _last_error(backend.name, outcome, finish)
 
         if skipped and len(skipped) == len(attempts):
             return _all_skipped(attempts, skipped)

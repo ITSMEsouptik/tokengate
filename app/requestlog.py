@@ -95,6 +95,8 @@ class RequestLog:
     ttft_ms: float | None = None  # streams: request start to first token, fallbacks included
     latency_ms: float | None = None
     _started: float = field(default_factory=time.perf_counter, repr=False)
+    # Headers passed on to a backend that is another TokenGate (chain-through). Not logged.
+    _forward: dict = field(default_factory=dict, repr=False)
     _written: bool = field(default=False, repr=False)
 
     def elapsed_ms(self) -> float:

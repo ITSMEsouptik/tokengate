@@ -15,6 +15,9 @@ BACKENDS: JSON list. Each entry:
     queue_wait_s           with max_in_flight: wait up to this long for a free slot instead of
                            skipping at once (default 0: skip)
     drop_params            request fields this backend refuses, removed before sending
+    tokengate              true: the backend is another TokenGate (chain-through). It gets the
+                           caller's X-TG-Tag, traceparent and X-Request-ID, and its
+                           429 budget_exhausted is relayed as a budget refusal
     price_in_inr_per_mtok, price_out_inr_per_mtok
                            INR per million prompt / completion tokens. Required for hosted
                            backends; local ones default to 0 (free)
@@ -70,6 +73,7 @@ class BackendConfig:
     # Request fields this backend refuses (e.g. Claude 5.5 answers 400 to `temperature`).
     # Removed from the request sent to this backend only; the caller is told in a header.
     drop_params: tuple[str, ...] = ()
+    tokengate: bool = False  # another TokenGate (chain-through): gets the caller's context
     # INR per million tokens. Cost lives in config because prices change and differ per
     # deployment; the budget can only count what it is told.
     price_in_inr_per_mtok: float = 0.0
@@ -183,6 +187,7 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
                 breaker_cooldown_s=float(item.get("breaker_cooldown_s", 30)),
                 max_in_flight=None if item.get("max_in_flight") is None else int(item["max_in_flight"]),
                 queue_wait_s=float(item.get("queue_wait_s", 0)),
+                tokengate=_parse_flag(item, "tokengate"),
                 drop_params=_parse_drop_params(item),
                 **_parse_prices(item),
             )
@@ -205,6 +210,13 @@ def _parse_drop_params(item: dict) -> tuple[str, ...]:
     if both := [p for p in value if p in (item.get("extra_body") or {})]:
         raise ValueError(f"backend {item.get('name')}: {both} in both drop_params and extra_body")
     return tuple(value)
+
+
+def _parse_flag(item: dict, name: str) -> bool:
+    value = item.get(name, False)
+    if not isinstance(value, bool):  # "yes" or 1 would read as true by accident
+        raise ValueError(f"backend {item.get('name')}: {name} must be true or false")
+    return value
 
 
 def _finite_non_negative(value: float) -> bool:
