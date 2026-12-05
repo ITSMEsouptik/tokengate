@@ -4,6 +4,9 @@
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Every test is done in well under a second; a hang fails at 30 s, not at CI's 10-minute
+# limit (LIMITS L-086: the opentelemetry-api 1.46.0 hang).
+timeout = 30
 
 [tool.ruff]
 target-version = "py312"

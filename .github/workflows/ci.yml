@@ -33,8 +33,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements*.txt
-      - run: pip install -r requirements-dev.txt
+          cache-dependency-path: requirements*.lock
+      # Exact versions with hashes: CI tests what the image ships (LIMITS L-086).
+      - run: pip install --require-hashes -r requirements-dev.lock
       - name: Lint
         run: ruff check app tests
       - name: Type check

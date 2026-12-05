@@ -167,8 +167,10 @@ export ROUTES='{"local": ["local"], "default": ["local", "hosted"]}'
 
 ## Run locally
 
+Dependencies are declared as ranges in `requirements.txt` and `requirements-dev.txt` and locked, with hashes, in `requirements.lock` (the image) and `requirements-dev.lock` (CI). After changing a range, regenerate both: `pip-compile --strip-extras --generate-hashes --allow-unsafe -o requirements.lock requirements.txt`, and the same for `-dev`. Each test times out after 30 s.
+
 ```bash
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements-dev.lock   # the exact versions CI tests
 pytest
 
 export GEMINI_API_KEY=...        # your provider key, never committed
