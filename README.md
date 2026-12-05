@@ -62,6 +62,7 @@ Optional fields per backend:
 | `breaker_failures` | 5 | Failures in a row that open this backend's circuit breaker |
 | `breaker_cooldown_s` | 30 | How long an open breaker skips the backend before letting one trial call through |
 | `max_in_flight` | no limit | Calls at once; above it the backend is skipped (load shedding). A stream counts until it ends |
+| `queue_wait_s` | 0 | With `max_in_flight`: a call to a full backend waits up to this many seconds for a free slot instead of being skipped. For a provider's concurrency limit on the last backend of a route (Anthropic refuses past about 20 calls at once per organisation on a new account) |
 | `price_in_inr_per_mtok`, `price_out_inr_per_mtok` | 0 for `local`; **required** for `hosted` | INR per million prompt and completion tokens. A hosted backend without prices refuses to start: it would spend money the budget can't see |
 
 ## Cost and budget
