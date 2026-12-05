@@ -43,6 +43,8 @@ flowchart LR
 | `MAX_PROMPT_CHARS` | Max total prompt characters (default 4000) |
 | `TRUSTED_PROXY_HOPS` | Reverse proxies you run in front of the app (default 0). With 0, `X-Forwarded-For` is ignored and the socket peer is the visitor; with N, the Nth entry from the right is. Set it to match your platform, or all demo visitors share one per-IP limit. |
 | `DEFAULT_MAX_TOKENS` | Completion cap sent upstream when the client sends none (default 1024). The demo always uses 400. |
+| `DATABASE_URL` | Postgres for the call log (see [Call log](#call-log-postgres)). Unset: no table, stdout only. Holds a password: keep it in `.env`; it is never printed |
+| `CALL_LOG_QUEUE` | Lines waiting for the database before new ones are dropped (default 1000) |
 
 The service refuses to start if `BACKENDS` or `GATEWAY_KEYS` is missing, or if the routes don't fit the backends: a route names an unknown backend, lists one twice or is empty, `DEFAULT_ROUTE` is not a route, a `kind` or `TG_MODE` is not one of its values, backend names repeat, or `TG_MODE` is `hosted-only` with no hosted backend.
 
@@ -125,6 +127,23 @@ Every request to `/v1/chat/completions` and `/demo/chat` writes one JSON line to
 - `ttft_ms` (streams): from the request arriving to the first token, including failed attempts.
 - `cost_inr`: the call's cost in INR (0 for local). `budget_skipped`: backends left out because their worst case didn't fit the key's budget. `tag`, `trace_id`: see above. (These were added after the example line above was captured.)
 - Never logged: prompt text, replies, API keys (only the key's policy name), client IP addresses.
+
+## Call log (Postgres)
+
+Set `DATABASE_URL` (e.g. `postgresql://tg:<password>@localhost:5432/tokengate`) and every request line above also becomes a row in the `call_log` table, created at first connect. Without it, only the stdout line is written.
+
+- **Off the request path:** a call only puts its finished line on an in-memory queue (`CALL_LOG_QUEUE`, default 1000 lines). A background task writes batches of up to 100 rows. A slow or dead database never delays or fails a call.
+- **Overflow and errors are counted, not hidden:** `tokengate_call_log_rows_total{outcome="written"|"failed"|"dropped"}`. `failed` means a database error; that batch is lost from the table and the next one tries again. `dropped` means the queue was full. The stdout line is always written.
+- **At shutdown,** queued lines get up to 5 seconds to reach the table.
+- **Columns:** `ts`, `request_id`, `path`, `trace_id`, `key` (policy name), `tag`, `model`, `route`, `backend`, `route_used`, `fallback_reason`, `status`, `error`, `stream`, `stream_outcome`, `tokens_in`, `tokens_out`, `usage_estimated`, `cost_inr`, `latency_ms`, `ttft_ms`, `attempts` (JSON). Indexed on `(key, ts)` and `(tag, ts)`.
+
+Spend per tag today:
+
+```sql
+SELECT tag, sum(cost_inr) FROM call_log WHERE ts >= date_trunc('day', now()) GROUP BY tag;
+```
+
+The tests for the real table run in CI against a Postgres service container (`TEST_DATABASE_URL`); locally they are skipped unless you set it.
 
 ## Local model (Ollama)
 
