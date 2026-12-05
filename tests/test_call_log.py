@@ -8,6 +8,7 @@ import asyncio
 import json
 from datetime import datetime
 
+import pytest
 from prometheus_client import REGISTRY
 
 from app.calllog import COLUMNS, CallLog, PostgresWriter, to_row
@@ -207,3 +208,63 @@ async def test_with_the_real_writer_and_no_database_local_calls_still_work(make_
         assert (await post(client)).status_code == 200
         await call_log(client).drain()
     assert rows_metric("failed") - failed == 2
+
+
+LINE = json.dumps({"request_id": "x", "path": "/p", "stream": False, "prompt_tokens": 1, "completion_tokens": 1,
+                   "usage_estimated": False, "cost_inr": 0.5, "attempts": []})
+
+
+@pytest.mark.parametrize("n", [50, 150])
+async def test_lines_lost_at_a_stuck_shutdown_are_counted_and_reported(n, caplog):
+    # Found by 0026's learning layer: the batch the writer held when shutdown gave up was
+    # counted nowhere, and the warning left it out (it said 0 lines for 50 lost).
+    writer = MemoryWriter()
+    writer.gate = asyncio.Event()  # the database never answers
+    log = CallLog(writer, maxsize=1000, batch=100)
+    log.start()
+    lost = rows_metric("lost")
+    for _ in range(n):
+        log.offer(LINE)
+    await asyncio.sleep(0)  # the writer takes its first batch
+    await log.close(timeout_s=0.1)
+    assert writer.rows == [] and rows_metric("lost") - lost == n
+    assert f"{n} lines not written at shutdown" in caplog.text
+
+
+async def test_a_row_is_stamped_when_its_call_ended_not_when_it_was_written():
+    # Near midnight, a late stamp would move spend to the next day's budget.
+    from datetime import UTC
+    writer = MemoryWriter()
+    writer.gate = asyncio.Event()
+    log = CallLog(writer)
+    log.start()
+    log.offer(LINE)
+    await asyncio.sleep(0)  # the writer takes that line and is stuck on it
+    offered = datetime.now(UTC)
+    log.offer(LINE)  # this one waits in the queue
+    await asyncio.sleep(0.3)
+    writer.gate.set()
+    await log.close()
+    assert (writer.rows[1]["ts"] - offered).total_seconds() < 0.1
+
+
+async def test_the_default_batch_is_up_to_100_rows():
+    writer = MemoryWriter()
+    writer.gate = asyncio.Event()
+    sizes = []
+    original = writer.write
+
+    async def counting(rows):
+        sizes.append(len(rows))
+        await original(rows)
+
+    writer.write = counting
+    log = CallLog(writer)
+    log.start()
+    log.offer(LINE)
+    await asyncio.sleep(0)
+    for _ in range(249):
+        log.offer(LINE)
+    writer.gate.set()
+    await log.close()
+    assert sizes == [1, 100, 100, 49]

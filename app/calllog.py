@@ -126,6 +126,7 @@ class CallLog:
         self.batch = batch
         self.queue: asyncio.Queue[tuple[datetime, str]] = asyncio.Queue(maxsize)
         self.task: asyncio.Task | None = None
+        self._writing = 0  # lines in the batch the writer holds right now
 
     def offer(self, line: str) -> None:
         """Called on the request path: never waits. Full queue: drop and count."""
@@ -139,6 +140,7 @@ class CallLog:
             items = [await self.queue.get()]
             while len(items) < self.batch and not self.queue.empty():
                 items.append(self.queue.get_nowait())
+            self._writing = len(items)
             try:
                 await self.writer.write([to_row(ts, line) for ts, line in items])
             except Exception:
@@ -149,6 +151,7 @@ class CallLog:
             else:
                 metrics.CALL_LOG.labels("written").inc(len(items))
             finally:
+                self._writing = 0
                 for _ in items:
                     self.queue.task_done()
 
@@ -164,7 +167,11 @@ class CallLog:
         try:
             await asyncio.wait_for(self.drain(), timeout_s)
         except TimeoutError:
-            logger.warning("call log: %d lines not written at shutdown", self.queue.qsize())
+            # Still queued, plus the batch the stuck writer holds: none of it will reach
+            # the table, and the budget restore after the restart won't count it.
+            lost = self.queue.qsize() + self._writing
+            metrics.CALL_LOG.labels("lost").inc(lost)
+            logger.warning("call log: %d lines not written at shutdown", lost)
         if self.task is not None:
             self.task.cancel()
             try:
