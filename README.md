@@ -23,7 +23,7 @@ flowchart LR
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. `model` picks the route; optional `X-TG-Route` header (see [Routes](#routes)) and `X-TG-Tag` (see [Request log](#request-log)). Adds `X-TokenGate-Backend`, `X-TokenGate-Fallback`, `X-TG-Route-Used`, after a fallback `X-TG-Fallback-Reason`, `X-TG-Dropped-Params` when the backend that answered didn't receive some of your fields (see `drop_params`), and, for a non-streamed reply, `X-TG-Cost-INR` (see [Cost and budget](#cost-and-budget)). |
+| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. `model` picks the route; optional `X-TG-Route` header (see [Routes](#routes)) and `X-TG-Tag` (see [Request log](#request-log)). Adds `X-TokenGate-Backend`, `X-TokenGate-Fallback`, `X-TG-Route-Used`, after a fallback `X-TG-Fallback-Reason`, `X-TG-Dropped-Params` when the backend that answered didn't receive some of your fields (see `drop_params`), `X-TG-Max-Tokens-Capped` when your key's `max_tokens` lowered the request's, and, for a non-streamed reply, `X-TG-Cost-INR` (see [Cost and budget](#cost-and-budget)). |
 | `POST /demo/chat` | Used by the demo page. Body `{"prompt": "..."}`. Uses the `demo` key policy server-side, per-IP limit, `max_tokens` capped at 400. Response includes a `gateway` object: backend, every attempt with outcome and latency, total ms, cost, budget left today in INR. |
 | `GET /` | Demo page |
 | `GET /metrics` | Prometheus metrics |
@@ -39,7 +39,7 @@ flowchart LR
 | `ROUTES` | JSON object: model name → backend names, tried in order: `{"local": ["ollama"], "article": ["ollama", "claude"]}`. Unset: every request uses all `BACKENDS` in order, whatever `model` it names. |
 | `DEFAULT_ROUTE` | Route for requests with no `model` (default `default`) |
 | `TG_MODE` | `local-first` (default) or `hosted-only`, which drops `local` backends from every route |
-| `GATEWAY_KEYS` | **Required.** JSON object: `{"<key>": {"name": "demo", "rpm": 20, "daily_inr": 50}}`. `daily_inr` is the key's spend per UTC day (default 10); local calls are free. The old `daily_tokens` field is refused at startup |
+| `GATEWAY_KEYS` | **Required.** JSON object: `{"<key>": {"name": "demo", "rpm": 20, "daily_inr": 50}}`. `daily_inr` is the key's spend per UTC day (default 10); local calls are free. The old `daily_tokens` field is refused at startup. Optional `max_tokens`: the key's completion cap; a request asking for more (`max_tokens` or `max_completion_tokens`) is lowered to it and the reply carries `X-TG-Max-Tokens-Capped`; a request with neither gets the smaller of `DEFAULT_MAX_TOKENS` and the cap |
 | `DEMO_KEY_NAME` | Policy name the demo page uses (default `demo`) |
 | `DEMO_IP_RPM` | Demo requests per minute per visitor IP (default 5) |
 | `MAX_PROMPT_CHARS` | Max total prompt characters (default 4000). Text only: string contents and the `text` parts of list contents; images don't count here. Each image adds 1,600 tokens to the request's worst case held against the budget |

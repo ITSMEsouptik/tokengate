@@ -98,6 +98,8 @@ def _gateway_headers(info: dict) -> dict:
             headers["X-TG-Fallback-Reason"] = info["fallback_reason"]
         if "cost_inr" in info:
             headers["X-TG-Cost-INR"] = f"{info['cost_inr']:.6f}"
+        if info.get("max_tokens_capped"):
+            headers["X-TG-Max-Tokens-Capped"] = str(info["max_tokens_capped"])
         if info.get("dropped_params"):
             # Silent changes to a request are surprises; say what the backend never saw.
             headers["X-TG-Dropped-Params"] = ", ".join(info["dropped_params"])
@@ -264,7 +266,7 @@ def create_app(
         return None, chain
 
     def admit(
-        policy: KeyPolicy, payload: dict
+        policy: KeyPolicy, payload: dict, log: RequestLog
     ) -> tuple[tuple[int, dict, dict] | None, dict, tuple[int, int]]:
         """Validation, completion cap and RPM.
 
@@ -284,12 +286,18 @@ def create_app(
             if name in payload and not _positive_int(payload[name]):
                 message = f"'{name}' must be a positive integer"
                 return (400, {"error": {"type": "invalid_request", "message": message}}, {}), payload, (0, 0)
+        if policy.max_tokens is not None and any(payload.get(n, 0) > policy.max_tokens for n in CAP_FIELDS):
+            # Lowered, not refused: a client with a fixed max_tokens keeps working. The
+            # reply says so (X-TG-Max-Tokens-Capped), so the change is never silent.
+            payload = {**payload, **{n: policy.max_tokens for n in CAP_FIELDS if payload.get(n, 0) > policy.max_tokens}}
+            log.max_tokens_capped = policy.max_tokens
         caps = [payload[name] for name in CAP_FIELDS if name in payload]
         if not caps:
             # Always send a cap upstream: without one the worst case is unbounded
             # and the budget reservation would mean nothing.
-            payload = {**payload, "max_tokens": settings.default_max_tokens}
-            caps = [settings.default_max_tokens]
+            default = min(settings.default_max_tokens, policy.max_tokens or settings.default_max_tokens)
+            payload = {**payload, "max_tokens": default}
+            caps = [default]
 
         if not key_limiter.allow(policy.name, policy.rpm):
             refusal = 429, {"error": {"type": "rate_limited", "message": "Requests per minute exceeded"}}, {
@@ -359,7 +367,7 @@ def create_app(
         refusal, chain = pick_chain(payload, route_header, log)
         if refusal:
             return refusal
-        refusal, payload, worst = admit(policy, payload)
+        refusal, payload, worst = admit(policy, payload, log)
         if refusal:
             return refusal
         chain, skipped, reserved = afford(policy, chain, worst)
@@ -407,6 +415,7 @@ def create_app(
             **route_facts(result),
             "attempts": [a.__dict__ for a in result.attempts],
             "total_ms": total_ms,
+            "max_tokens_capped": log.max_tokens_capped,
             "inr_remaining_today": round(budget.remaining(policy.name, policy.daily_inr), 6),
         }
         if result.status_code == 200:
@@ -422,7 +431,7 @@ def create_app(
         refusal, chain = pick_chain(payload, route_header, log)
         reserved, skipped = 0.0, []
         if refusal is None:
-            refusal, payload, worst = admit(policy, payload)
+            refusal, payload, worst = admit(policy, payload, log)
         if refusal is None:
             chain, skipped, reserved = afford(policy, chain, worst)
             log.budget_skipped = skipped or None
@@ -471,7 +480,8 @@ def create_app(
         session = RelaySession(
             result.stream, _prompt_chars(payload["messages"]), options.get("include_usage") is True, on_end
         )
-        headers = _gateway_headers({"backend": backend, "fell_back": result.fell_back, **route_facts(result)})
+        headers = _gateway_headers({"backend": backend, "fell_back": result.fell_back, **route_facts(result),
+                                    "max_tokens_capped": log.max_tokens_capped})
         # Tell proxies not to buffer, or tokens arrive all at once.
         headers |= {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         return _RelayResponse(session, headers)

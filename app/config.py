@@ -82,6 +82,7 @@ class KeyPolicy:
     name: str
     rpm: int = 10
     daily_inr: float = 10.0  # hosted spend per UTC day; local calls are free
+    max_tokens: int | None = None  # completion cap for every request of this key; None: no cap
 
 
 @dataclass(frozen=True)
@@ -224,11 +225,15 @@ def _parse_keys(raw: str) -> dict[str, KeyPolicy]:
         if not _finite_non_negative(float(p.get("daily_inr", 10))):
             # -5 would act as 0, NaN would fail every check, Infinity is no cap at all.
             raise ValueError(f"key {p.get('name')}: daily_inr must be a finite number, 0 or more")
+        cap = p.get("max_tokens")
+        if cap is not None and (type(cap) is not int or cap < 1):  # type(): bool is an int too
+            raise ValueError(f"key {p.get('name')}: max_tokens must be a positive integer")
     return {
         key: KeyPolicy(
             name=p["name"],
             rpm=int(p.get("rpm", 10)),
             daily_inr=float(p.get("daily_inr", 10)),
+            max_tokens=p.get("max_tokens"),
         )
         for key, p in items.items()
     }
