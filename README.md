@@ -28,6 +28,8 @@ flowchart LR
 | `GET /` | Demo page |
 | `GET /metrics` | Prometheus metrics |
 | `GET /healthz` | Liveness and configured backend names |
+| `GET /readyz` | Readiness, per backend: `breaker` (`closed`, `open`, `half_open`), `in_flight`, `max_in_flight`, `reachable` (local backends only: a live `GET <base_url>/models` within 2 s; any reply below 500 counts) and `usable`. Also `mode` and `budget_restored` (hosted backends are unusable until the budget is restored from the call log). `200 ready` while any backend is usable, else `503 not_ready`. No key needed; no URLs or keys in it |
+| `GET /v1/models` | The routes this deployment can serve (`TG_MODE` applied), in OpenAI's list format: `id` is what you send as `model`; `kinds` lists the backend kinds in the route (which `X-TG-Route` values make sense). Needs a key |
 
 ## Configuration (environment variables)
 

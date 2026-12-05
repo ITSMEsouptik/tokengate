@@ -74,6 +74,22 @@ def test_half_open_after_cooldown_lets_one_trial_through():
     assert h.admit() == ("breaker_open", False)  # everyone else waits for its result
 
 
+def test_skipping_agrees_with_admit_without_changing_anything():
+    # /readyz asks "would a call be skipped now?" without starting a trial.
+    h, now = make(failures=1, cooldown=30)
+    assert h.skipping() is False
+    call(h, "timeout")
+    now[0] = 29.9
+    assert h.skipping() is True
+    now[0] = 30
+    assert h.skipping() is False and h.state == "open"  # cooldown over; nothing changed
+    assert h.admit() == (None, True)  # the trial
+    assert h.skipping() is True  # others wait for the trial's result
+    h.record("ok", trial=True)
+    h.release()
+    assert h.skipping() is False
+
+
 def test_trial_success_closes():
     h, now = make(failures=1, cooldown=30)
     call(h, "timeout")

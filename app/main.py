@@ -33,6 +33,8 @@ CAP_FIELDS = ("max_tokens", "max_completion_tokens")
 ROUTE_CHOICES = {"auto": KINDS, "local": ("local",), "hosted": ("hosted",)}
 # Seconds between attempts to rebuild the budget from the call log while the database is down.
 RESTORE_RETRY_S = 5.0
+# /readyz probes each local backend with GET <base_url>/models; it must answer within this.
+PROBE_TIMEOUT_S = 2.0
 logger = logging.getLogger("tokengate")
 
 
@@ -448,6 +450,53 @@ def create_app(
     @app.get("/healthz")
     async def healthz():
         return {"status": "ok", "backends": [b.name for b in settings.backends]}
+
+    @app.get("/v1/models")
+    async def models(request: Request):
+        """The routes, in OpenAI's list format: a route name is what callers send as `model`.
+
+        Only routes this deployment can serve (TG_MODE applied). `kinds` says which
+        X-TG-Route values make sense for each.
+        """
+        if find_policy(request.headers.get("authorization")) is None:
+            return _error(401, "unauthorized", "Missing or invalid API key")
+        data = [
+            {"id": name, "object": "model", "created": 0, "owned_by": "tokengate",
+             "kinds": [k for k in KINDS if any(b.kind == k for b in chain)]}
+            for name, chain in chains.items() if chain
+        ]
+        return {"object": "list", "data": data}
+
+    async def reachable(backend: BackendConfig) -> bool:
+        """Does anything answer at the backend's address? Any reply below 500 counts: a 404
+        still proves the server is up. Not a model check: a loaded model is not tested."""
+        try:
+            r = await state["client"].get(f"{backend.base_url.rstrip('/')}/models", timeout=PROBE_TIMEOUT_S)
+        except httpx.HTTPError:
+            return False
+        return r.status_code < 500
+
+    @app.get("/readyz")
+    async def readyz():
+        """Per-backend state, for Compose health checks and for Brain to pick a route.
+
+        503 only when no backend can serve: then every call would fail. Local backends
+        are probed live; hosted ones are not (the probe would need the provider key, and
+        "the provider is up" says nothing about our key).
+        """
+        local = [b for b in settings.backends if b.kind == "local"]
+        probed = dict(zip([b.name for b in local], await asyncio.gather(*(reachable(b) for b in local)), strict=True))
+        backends = []
+        for b in settings.backends:
+            h = health[b.name]
+            up = probed.get(b.name)  # None: not probed (hosted)
+            usable = not h.skipping() and (up if b.kind == "local" else budget_restored.is_set())
+            backends.append({"name": b.name, "kind": b.kind, "breaker": h.state, "in_flight": h.in_flight,
+                             "max_in_flight": h.max_in_flight, "reachable": up, "usable": usable})
+        ready = any(b["usable"] for b in backends)
+        body = {"status": "ready" if ready else "not_ready", "mode": settings.mode,
+                "budget_restored": budget_restored.is_set(), "backends": backends}
+        return JSONResponse(body, status_code=200 if ready else 503)
 
     @app.get("/metrics")
     async def prom_metrics():

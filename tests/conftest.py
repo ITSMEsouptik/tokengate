@@ -61,7 +61,7 @@ class FakeBackends:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         host = request.url.host
         self.calls.append(host)
-        self.bodies.append(json.loads(request.content))
+        self.bodies.append(json.loads(request.content) if request.content else None)  # GET: no body
         behaviour = self.behaviours[host.removesuffix('.test')]
         if isinstance(behaviour, Exception):
             raise behaviour
