@@ -50,3 +50,26 @@ def test_ttft_times_reasoning_and_answer_separately_and_stops_at_the_answer():
         first_any, first_answer = one_call(client)
     assert first_any is not None and first_answer is not None and first_any <= first_answer
     assert len(sent) == 3  # stopped after the first answer token
+
+
+@pytest.mark.parametrize("tail, done, error_event", [
+    (['data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}', "data: [DONE]"], True, False),
+    (['data: {"error":{"type":"upstream_error","message":"cut"}}'], False, True),
+])
+async def test_chaos_reads_a_finished_and_a_cut_stream(tail, done, error_event):
+    # The chaos check needs Ollama and Claude, so CI only checks how it classifies a stream.
+    import httpx
+
+    from scripts.gate.chaos import Call, run_one
+
+    lines = ['data: {"choices":[{"index":0,"delta":{"reasoning":"hmm"}}]}', *tail]
+
+    def handler(request):
+        body = "".join(f"{line}\n\n" for line in lines).encode()
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    call = Call(0, stream=True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await run_one(client, call)
+    assert call.first_token_at is not None and (call.done, call.error_event) == (done, error_event)
+    assert call.end_at >= call.first_token_at
