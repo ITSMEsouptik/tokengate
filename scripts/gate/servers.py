@@ -1,0 +1,73 @@
+"""Start a real gateway (and a fake backend) as separate processes for the gate checks.
+
+Separate processes, not in-process test clients: the gate measures what a caller sees
+over real HTTP, with uvicorn's own event loop and sockets in the path.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[2]
+PY = sys.executable
+
+
+def _wait(url: str, proc: subprocess.Popen, timeout_s: float = 20) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"process exited early with {proc.returncode}")
+        try:
+            if httpx.get(url, timeout=1).status_code < 500:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.1)
+    raise RuntimeError(f"{url} not up after {timeout_s} s")
+
+
+@contextmanager
+def process(args: list[str], env: dict, ready_url: str, log_path: Path):
+    with open(log_path, "w") as log:
+        proc = subprocess.Popen(args, cwd=ROOT, env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            _wait(ready_url, proc)
+            yield proc
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+@contextmanager
+def fake_backend(port: int, latency_ms: float, log_dir: Path):
+    env = {"FAKE_LATENCY_MS": str(latency_ms)}
+    args = [PY, "-m", "uvicorn", "scripts.gate.fake_backend:app", "--port", str(port), "--log-level", "warning"]
+    with process(args, env, f"http://127.0.0.1:{port}/calls", log_dir / f"fake-{port}.log") as p:
+        yield p
+
+
+@contextmanager
+def gateway(port: int, backends: list[dict], keys: dict, log_dir: Path, **extra_env):
+    env = {"BACKENDS": json.dumps(backends), "GATEWAY_KEYS": json.dumps(keys), **extra_env}
+    args = [PY, "-m", "uvicorn", "app.main:app_factory", "--factory", "--port", str(port), "--log-level", "warning"]
+    with process(args, env, f"http://127.0.0.1:{port}/healthz", log_dir / f"gateway-{port}.log") as p:
+        yield p
+
+
+def percentile(values: list[float], p: float) -> float:
+    """Nearest-rank percentile: the smallest value with at least p% of values at or below it."""
+    if not values:
+        raise ValueError("no values")
+    ordered = sorted(values)
+    rank = max(1, -(-len(ordered) * p // 100))  # ceil(n * p / 100), at least 1
+    return ordered[int(rank) - 1]
