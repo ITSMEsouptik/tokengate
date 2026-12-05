@@ -19,6 +19,9 @@ TOKEN_FIELDS = ("content", "reasoning", "reasoning_content", "refusal", "tool_ca
 # max_tokens and stops has given the caller nothing to use (LIMITS L-073).
 ANSWER_FIELDS = ("content", "refusal", "tool_calls", "function_call")
 DONE = "[DONE]"
+# After [DONE], how long to wait for the rest of the body (normally already here) so the
+# connection can go back to httpx's pool. A backend that keeps the body open loses it.
+DRAIN_S = 0.2
 
 
 class StreamFailure(Exception):
@@ -75,6 +78,17 @@ class UpstreamStream:
         # Set by the router once the stream is handed over: frees the backend's queue slot.
         self.on_close: Callable[[], None] | None = None
         self._closed = False
+        self._saw_done = False
+
+    async def _drain(self) -> None:
+        """Read what is left after [DONE]: httpx only reuses a connection whose response was
+        read to the end. Without this, every streamed call opened a new connection."""
+        try:
+            async with asyncio.timeout(DRAIN_S):
+                async for _ in self._lines:
+                    pass
+        except (TimeoutError, httpx.HTTPError):
+            pass  # the connection is simply not reused
 
     async def aclose(self) -> None:
         """Close the upstream response and free the queue slot. Safe to call more than once."""
@@ -82,6 +96,8 @@ class UpstreamStream:
             return
         self._closed = True
         try:
+            if self._saw_done:
+                await self._drain()
             await self.response.aclose()
         finally:
             if self.on_close is not None:
@@ -94,6 +110,7 @@ class UpstreamStream:
                 continue  # blank separators, comments, keep-alives
             data = line[5:].strip()
             if data == DONE:
+                self._saw_done = True
                 break
             try:
                 chunk = json.loads(data)
