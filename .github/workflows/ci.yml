@@ -65,6 +65,10 @@ jobs:
         run: deploy/smoke.sh
         env:
           SMOKE_KEY: ci-smoke-key
+      - name: Same image, cloud mode (TG_MODE=hosted-only)
+        run: deploy/smoke_hosted_only.sh
+        env:
+          SMOKE_KEY: ci-smoke-key
       - name: Logs on failure
         if: failure()
         run: docker compose logs --tail 200

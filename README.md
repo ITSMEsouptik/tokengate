@@ -195,7 +195,7 @@ deploy/smoke.sh                 # with SMOKE_KEY=<one of your gateway keys>
 - Secrets live only in `.env`, which git ignores.
 - Ports are bound to 127.0.0.1, so only programs on the same machine can reach them.
 - The call log lives in the `pgdata` volume, so budgets survive restarts and rebuilds.
-- CI builds and starts the same stack on every push and runs `deploy/smoke.sh` against it. The smoke test checks health, the budget restore from Postgres, the routes, a call reaching the call log, Prometheus scraping the gateway, and the restore again after a gateway restart.
+- CI builds and starts the same stack on every push and runs `deploy/smoke.sh` against it. It then runs the same image with `TG_MODE=hosted-only`, the cloud mode (`deploy/smoke_hosted_only.sh`): only routes with a hosted backend are offered, and `X-TG-Route: local` gets 503. The smoke test checks health, the budget restore from Postgres, the routes, a call reaching the call log, Prometheus scraping the gateway, and the restore again after a gateway restart.
 
 ## Gate checks (milestone v0.2.0)
 
