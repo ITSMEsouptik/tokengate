@@ -88,7 +88,8 @@ class SlowBackends(FakeBackends):
 
 def make_settings(names=("a", "b"), rpm=100, daily_inr=10_000, demo_ip_rpm=5,
                   trusted_proxy_hops=0, default_max_tokens=1024, options=None,
-                  kinds=None, routes=None, default_route="default", mode="local-first", call_log_queue=1000):
+                  kinds=None, routes=None, default_route="default", mode="local-first", call_log_queue=1000,
+                  max_prompt_chars=4_000):
     options = options or {}  # per-backend overrides of BackendConfig fields
     # 1,000,000 INR per million tokens = 1 INR per token, so budget tests can count in
     # tokens and INR interchangeably. Tests about prices override these.
@@ -103,7 +104,7 @@ def make_settings(names=("a", "b"), rpm=100, daily_inr=10_000, demo_ip_rpm=5,
     return Settings(backends=backends, keys=keys, demo_ip_rpm=demo_ip_rpm,
                     trusted_proxy_hops=trusted_proxy_hops, default_max_tokens=default_max_tokens,
                     routes=routes or {}, default_route=default_route, mode=mode,
-                    call_log_queue=call_log_queue)
+                    call_log_queue=call_log_queue, max_prompt_chars=max_prompt_chars)
 
 
 @pytest_asyncio.fixture
