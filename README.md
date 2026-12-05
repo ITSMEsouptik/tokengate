@@ -173,6 +173,7 @@ Each check is a script that starts a real gateway process (and, where needed, a 
 | --- | --- | --- | --- |
 | Gateway overhead | `python -m scripts.gate.overhead` | p95 < 20 ms over a fake backend with a fixed 50 ms latency | **PASS** (2026-12-05, dev PC under WSL2, n=200 per case): p95 2.6 ms plain and 2.0 ms streamed with one caller; 14.1 ms and 16.3 ms with 10 concurrent callers |
 | Budget burst | `python -m scripts.gate.budget_burst` | 0 hosted calls after the daily cap; refusals are `429 budget_exhausted` | **PASS** (2026-12-05): 160 calls in 3 waves of 50 plus 10 more; 9 served (INR 135 of a 150 cap), 151 refused, 0 backend calls after the first refusal. Also run in CI (small) |
+| Local time to first token | `python -m scripts.gate.ttft` (needs Ollama) | Reported: Brain's baseline for its < 2 s target | 2026-12-05, `qwen3-vl:8b` on an RTX 5060 Ti, 20 warm streamed calls: first token (reasoning included) **p95 110 ms**, p50 70 ms; first *answer* token **p95 5.1 s**, p50 3.1 s (the model reasons first). Cold start: 4.4 s to the first token |
 | Budget survives a restart | `pytest tests/test_call_log_postgres.py` | After a restart a key has what it had left | **PASS** in CI against Postgres 16 |
 
 Overhead is a call's time through the gateway minus the median time of the same call straight to the backend, so it includes the gateway's own hop to the backend. With 10 concurrent callers and a fixed backend latency, calls arrive in step, so the tail includes queueing behind each other in the gateway's one event loop.

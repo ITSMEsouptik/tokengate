@@ -3,6 +3,7 @@ end to end on every CI push (real gateway and fake backend processes, a few seco
 
 The overhead check is timing-sensitive on shared CI runners, so it runs by hand only.
 """
+import json
 import subprocess
 import sys
 
@@ -26,3 +27,26 @@ def test_budget_burst_gate_passes():
                         "--wave-size", "20"], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "GATE budget burst: PASS" in r.stdout
+
+
+def test_ttft_times_reasoning_and_answer_separately_and_stops_at_the_answer():
+    # The TTFT check needs Ollama, so CI only checks how it reads a stream: reasoning
+    # first, then the answer; it stops reading once the answer starts.
+    import httpx
+
+    from scripts.gate.ttft import one_call
+
+    sent = []
+
+    def lines():
+        for delta in ({"role": "assistant"}, {"reasoning": "hmm"}, {"content": "Hello"}, {"content": " never read"}):
+            sent.append(delta)
+            yield f'data: {{"choices":[{{"index":0,"delta":{json.dumps(delta)}}}]}}\n\n'.encode()
+
+    def handler(request):
+        return httpx.Response(200, content=lines(), headers={"content-type": "text/event-stream"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        first_any, first_answer = one_call(client)
+    assert first_any is not None and first_answer is not None and first_any <= first_answer
+    assert len(sent) == 3  # stopped after the first answer token
