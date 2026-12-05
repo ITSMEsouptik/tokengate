@@ -75,6 +75,8 @@ def to_row(ts: datetime, line: str) -> tuple:
 class Writer(Protocol):
     async def write(self, rows: list[tuple]) -> None: ...
 
+    async def spent_today(self, since: datetime) -> dict[str, float]: ...
+
     async def close(self) -> None: ...
 
 
@@ -104,6 +106,14 @@ class PostgresWriter:
     async def write(self, rows: list[tuple]) -> None:
         pool = await self._connect()
         await pool.executemany(INSERT, rows)
+
+    async def spent_today(self, since: datetime) -> dict[str, float]:
+        """INR spent per key (policy name) since `since`: rebuilds the budget at startup."""
+        pool = await self._connect()
+        rows = await pool.fetch(
+            "SELECT key, sum(cost_inr) AS spent FROM call_log "
+            "WHERE ts >= $1 AND key IS NOT NULL GROUP BY key", since)
+        return {r["key"]: r["spent"] for r in rows}
 
     async def close(self) -> None:
         if self.pool is not None:

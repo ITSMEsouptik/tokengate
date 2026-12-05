@@ -120,6 +120,14 @@ async def make_client():
         # ASGITransport does not run lifespan, so enter it manually.
         ctx = app.router.lifespan_context(app)
         await ctx.__aenter__()
+        if call_log is not None:
+            # Let the budget restore (a background task at startup) finish first, so a
+            # test's first hosted call isn't refused for it. A writer that can't answer
+            # leaves it unset: that is test_budget_restore's subject.
+            try:
+                await asyncio.wait_for(app.state.budget_restored.wait(), timeout=0.2)
+            except TimeoutError:
+                pass
         client = httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://gw")
         opened.append((client, upstream, ctx))
         return client, fake

@@ -32,6 +32,13 @@ class MemoryWriter:
             raise ConnectionError("database down")
         self.rows.extend(dict(zip(COLUMNS, r, strict=True)) for r in rows)
 
+    async def spent_today(self, since):
+        spent: dict[str, float] = {}
+        for r in self.rows:
+            if r["ts"] >= since and r["key"] is not None:
+                spent[r["key"]] = spent.get(r["key"], 0.0) + r["cost_inr"]
+        return spent
+
     async def close(self):
         self.closed = True
 
@@ -189,9 +196,12 @@ def test_the_database_url_is_never_printed(monkeypatch):
     assert s.database_url == "postgresql://tg:s3cret@db/tg" and "s3cret" not in repr(s)
 
 
-async def test_with_the_real_writer_and_no_database_calls_still_work(make_client):
+async def test_with_the_real_writer_and_no_database_local_calls_still_work(make_client):
     # Nothing listens on port 1: every connect fails at once. Rows are lost, calls are not.
-    client, _ = await make_client({"a": 200}, call_log=PostgresWriter("postgresql://tg@127.0.0.1:1/tg"))
+    # (Hosted calls wait for the budget restore, which needs the database: test_budget_restore.)
+    free = {"price_in_inr_per_mtok": 0.0, "price_out_inr_per_mtok": 0.0}
+    client, _ = await make_client({"a": 200}, call_log=PostgresWriter("postgresql://tg@127.0.0.1:1/tg"),
+                                  kinds={"a": "local"}, options={"a": free})
     failed = rows_metric("failed")
     for _ in range(2):
         assert (await post(client)).status_code == 200
