@@ -121,8 +121,9 @@ Every request to `/v1/chat/completions` and `/demo/chat` writes one JSON line to
 
 - `X-Request-ID`: send one (letters, digits, `.`, `_`, `-`, up to 64) to follow a call across services; otherwise the gateway makes one. Either way it comes back in the response header.
 - `X-TG-Tag`: label a call with what it is for (`brain.s0.research`, `lattice.enrich`): 1–64 letters, digits, `.`, `_`, `:`, `/`, `-`. Stored as `tag` on the log line, refused calls included. Any other value gets `400 invalid_request` before the rate limit and budget. Not sent to backends, and not a metric label (unbounded values would blow up Prometheus' series count).
+- `traceparent` ([W3C Trace Context](https://www.w3.org/TR/trace-context/)): its trace ID is stored as `trace_id`, so your trace can be joined to the gateway's record of the call. An invalid header is ignored, never refused, as the spec says. Spans are not exported yet.
 - `ttft_ms` (streams): from the request arriving to the first token, including failed attempts.
-- `cost_inr`: the call's cost in INR (0 for local). `budget_skipped`: backends left out because their worst case didn't fit the key's budget. `tag`: see above. (These were added after the example line above was captured.)
+- `cost_inr`: the call's cost in INR (0 for local). `budget_skipped`: backends left out because their worst case didn't fit the key's budget. `tag`, `trace_id`: see above. (These were added after the example line above was captured.)
 - Never logged: prompt text, replies, API keys (only the key's policy name), client IP addresses.
 
 ## Local model (Ollama)

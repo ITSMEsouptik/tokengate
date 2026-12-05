@@ -31,6 +31,26 @@ def request_id(incoming: str | None) -> str:
     return uuid.uuid4().hex
 
 
+# W3C Trace Context: version-traceid-parentid-flags, lowercase hex. A version we don't
+# know (not 00, never ff) may append fields after the fourth.
+_TRACEPARENT = re.compile(r"([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(-.*)?")
+
+
+def trace_id(traceparent: str | None) -> str | None:
+    """The trace ID from a caller's `traceparent`, or None.
+
+    An invalid header is ignored, not refused: the spec says to carry on untraced,
+    and tracing must never be the reason a call fails.
+    """
+    m = _TRACEPARENT.fullmatch(traceparent or "")
+    if not m:
+        return None
+    version, trace, parent, _, rest = m.groups()
+    if version == "ff" or (version == "00" and rest) or trace == "0" * 32 or parent == "0" * 16:
+        return None
+    return trace
+
+
 def valid_tag(tag: str) -> bool:
     return _SAFE_TAG.fullmatch(tag) is not None
 
@@ -54,6 +74,7 @@ class RequestLog:
     stream: bool = False
     key: str | None = None  # policy name, never the key itself
     tag: str | None = None  # the caller's X-TG-Tag, e.g. "brain.s0.research"
+    trace_id: str | None = None  # from the caller's W3C traceparent, to join their trace
     model: str | None = None  # as requested by the client
     route: str | None = None  # the route the model name picked
     status: int | None = None
