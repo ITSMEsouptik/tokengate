@@ -23,7 +23,7 @@ flowchart LR
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. `model` picks the route; optional `X-TG-Route` header (see [Routes](#routes)). Adds `X-TokenGate-Backend`, `X-TokenGate-Fallback`, `X-TG-Route-Used`, after a fallback `X-TG-Fallback-Reason`, `X-TG-Dropped-Params` when the backend that answered didn't receive some of your fields (see `drop_params`), and, for a non-streamed reply, `X-TG-Cost-INR` (see [Cost and budget](#cost-and-budget)). |
+| `POST /v1/chat/completions` | OpenAI-compatible chat, with or without `stream: true` (server-sent events). `Authorization: Bearer <key>`. `model` picks the route; optional `X-TG-Route` header (see [Routes](#routes)) and `X-TG-Tag` (see [Request log](#request-log)). Adds `X-TokenGate-Backend`, `X-TokenGate-Fallback`, `X-TG-Route-Used`, after a fallback `X-TG-Fallback-Reason`, `X-TG-Dropped-Params` when the backend that answered didn't receive some of your fields (see `drop_params`), and, for a non-streamed reply, `X-TG-Cost-INR` (see [Cost and budget](#cost-and-budget)). |
 | `POST /demo/chat` | Used by the demo page. Body `{"prompt": "..."}`. Uses the `demo` key policy server-side, per-IP limit, `max_tokens` capped at 400. Response includes a `gateway` object: backend, every attempt with outcome and latency, total ms, cost, budget left today in INR. |
 | `GET /` | Demo page |
 | `GET /metrics` | Prometheus metrics |
@@ -120,8 +120,9 @@ Every request to `/v1/chat/completions` and `/demo/chat` writes one JSON line to
 ```
 
 - `X-Request-ID`: send one (letters, digits, `.`, `_`, `-`, up to 64) to follow a call across services; otherwise the gateway makes one. Either way it comes back in the response header.
+- `X-TG-Tag`: label a call with what it is for (`brain.s0.research`, `lattice.enrich`): 1–64 letters, digits, `.`, `_`, `:`, `/`, `-`. Stored as `tag` on the log line, refused calls included. Any other value gets `400 invalid_request` before the rate limit and budget. Not sent to backends, and not a metric label (unbounded values would blow up Prometheus' series count).
 - `ttft_ms` (streams): from the request arriving to the first token, including failed attempts.
-- `cost_inr`: the call's cost in INR (0 for local). `budget_skipped`: backends left out because their worst case didn't fit the key's budget. (Added after the example line above was captured.)
+- `cost_inr`: the call's cost in INR (0 for local). `budget_skipped`: backends left out because their worst case didn't fit the key's budget. `tag`: see above. (These were added after the example line above was captured.)
 - Never logged: prompt text, replies, API keys (only the key's policy name), client IP addresses.
 
 ## Local model (Ollama)

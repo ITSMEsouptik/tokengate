@@ -19,6 +19,9 @@ Sink = Callable[[str], None]
 # Short and plain: the ID is echoed into our logs and response headers, so a caller
 # must not be able to inject newlines, quotes or megabytes through it.
 _SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+# A tag groups calls by what they were for (`brain.s0.research`). Same rule as the ID,
+# plus `:` and `/` for namespaces; anything else is refused, never cleaned up.
+_SAFE_TAG = re.compile(r"[A-Za-z0-9._:/-]{1,64}")
 
 
 def request_id(incoming: str | None) -> str:
@@ -26,6 +29,10 @@ def request_id(incoming: str | None) -> str:
     if incoming and _SAFE_ID.fullmatch(incoming):
         return incoming
     return uuid.uuid4().hex
+
+
+def valid_tag(tag: str) -> bool:
+    return _SAFE_TAG.fullmatch(tag) is not None
 
 
 def stdout_sink() -> Sink:
@@ -46,6 +53,7 @@ class RequestLog:
     path: str
     stream: bool = False
     key: str | None = None  # policy name, never the key itself
+    tag: str | None = None  # the caller's X-TG-Tag, e.g. "brain.s0.research"
     model: str | None = None  # as requested by the client
     route: str | None = None  # the route the model name picked
     status: int | None = None
