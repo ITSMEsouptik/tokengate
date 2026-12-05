@@ -1,0 +1,70 @@
+{
+  "scenario": "json_schema",
+  "recorded_at": "2026-12-05T11:38:43+00:00",
+  "target": "claude-haiku",
+  "model": "claude-haiku-5-5",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "What colour is the sky on a clear day? Answer in JSON."
+      }
+    ],
+    "response_format": {
+      "type": "json_schema",
+      "json_schema": {
+        "name": "answer",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": {
+            "color": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "color",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "max_tokens": 800,
+    "model": "claude-haiku-5-5"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": "msg_011ChiWjqY2XnvfPv1xWXT2G",
+    "choices": [
+      {
+        "finish_reason": "stop",
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "{\"color\": \"Blue\", \"reason\": \"On a clear day, sunlight scatters off air molecules in the atmosphere through Rayleigh scattering, which scatters shorter blue wavelengths far more strongly than longer red wavelengths, so the sky appears blue to our eyes.\"}"
+        }
+      }
+    ],
+    "created": 1796470723,
+    "model": "claude-haiku-5-5",
+    "object": "chat.completion",
+    "usage": {
+      "completion_tokens": 96,
+      "prompt_tokens": 237,
+      "total_tokens": 333
+    }
+  },
+  "raw_body": null,
+  "events": null,
+  "timing_s": {
+    "first_byte": 3.688,
+    "total": 3.688
+  }
+}

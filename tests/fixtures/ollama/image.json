@@ -1,0 +1,63 @@
+{
+  "scenario": "image",
+  "recorded_at": "2026-12-05T11:38:30+00:00",
+  "target": "ollama",
+  "model": "qwen3-vl:8b",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "What single colour fills this image? One word."
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP4z8BAEiJN9aiGUQ1DSgMAkPn/Afnh+ngAAAAASUVORK5CYII="
+            }
+          }
+        ]
+      }
+    ],
+    "max_tokens": 800,
+    "model": "qwen3-vl:8b"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": "chatcmpl-413",
+    "object": "chat.completion",
+    "created": 1796470710,
+    "model": "qwen3-vl:8b",
+    "system_fingerprint": "fp_ollama",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "red",
+          "reasoning": "So, let's look at the image. It's a solid color, no other elements. The question asks for the single color. The image is bright red, so the color is red."
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 1051,
+      "prompt_tokens_details": {
+        "cached_tokens": 4
+      },
+      "completion_tokens": 43,
+      "total_tokens": 1094
+    }
+  },
+  "raw_body": null,
+  "events": null,
+  "timing_s": {
+    "first_byte": 1.942,
+    "total": 1.942
+  }
+}
