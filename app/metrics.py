@@ -33,7 +33,8 @@ COST = Counter(
 )
 CALL_LOG = Counter(
     "tokengate_call_log_rows_total",
-    "Request log lines sent to the call log table: written, failed (database error) or dropped (queue full)",
+    "Request log lines sent to the call log table: written, failed (database error), dropped (queue full) "
+    "or lost (still unwritten when shutdown gave up)",
     ["outcome"],
 )
 FIRST_TOKEN = Histogram(

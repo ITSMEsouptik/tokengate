@@ -137,7 +137,7 @@ Every request to `/v1/chat/completions` and `/demo/chat` writes one JSON line to
 Set `DATABASE_URL` (e.g. `postgresql://tg:<password>@localhost:5432/tokengate`) and every request line above also becomes a row in the `call_log` table, created at first connect. Without it, only the stdout line is written.
 
 - **Off the request path:** a call only puts its finished line on an in-memory queue (`CALL_LOG_QUEUE`, default 1000 lines). A background task writes batches of up to 100 rows. A slow or dead database never delays or fails a call.
-- **Overflow and errors are counted, not hidden:** `tokengate_call_log_rows_total{outcome="written"|"failed"|"dropped"}`. `failed` means a database error; that batch is lost from the table and the next one tries again. `dropped` means the queue was full. The stdout line is always written.
+- **Overflow and errors are counted, not hidden:** `tokengate_call_log_rows_total{outcome="written"|"failed"|"dropped"}`. `failed` means a database error; that batch is lost from the table and the next one tries again. `dropped` means the queue was full. `lost` means still unwritten when shutdown gave up after 5 s. The stdout line is always written.
 - **At shutdown,** queued lines get up to 5 seconds to reach the table.
 - **Columns:** `ts`, `request_id`, `path`, `trace_id`, `key` (policy name), `tag`, `model`, `route`, `backend`, `route_used`, `fallback_reason`, `status`, `error`, `stream`, `stream_outcome`, `tokens_in`, `tokens_out`, `usage_estimated`, `cost_inr`, `latency_ms`, `ttft_ms`, `attempts` (JSON). Indexed on `(key, ts)` and `(tag, ts)`.
 
