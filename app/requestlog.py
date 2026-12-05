@@ -83,6 +83,7 @@ class RequestLog:
     fell_back: bool = False
     route_used: str | None = None  # kind of backend that answered: local | hosted
     fallback_reason: str | None = None  # outcome of the first backend when it was skipped
+    max_tokens_capped: int | None = None  # the key's cap, when it lowered the request's
     dropped_params: list[str] | None = None  # request fields removed for the backend that answered
     attempts: list[dict] = field(default_factory=list)
     prompt_tokens: int = 0
