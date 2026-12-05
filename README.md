@@ -62,6 +62,7 @@ Optional fields per backend:
 | `breaker_failures` | 5 | Failures in a row that open this backend's circuit breaker |
 | `breaker_cooldown_s` | 30 | How long an open breaker skips the backend before letting one trial call through |
 | `max_in_flight` | no limit | Calls at once; above it the backend is skipped (load shedding). A stream counts until it ends |
+| `tokengate` | false | `true` when the backend is another TokenGate (chain-through, below): it gets the caller's `X-TG-Tag`, `traceparent` and `X-Request-ID`, and its `429 budget_exhausted` reaches the caller as is and is not a breaker failure. Other backends never get those headers |
 | `queue_wait_s` | 0 | With `max_in_flight`: a call to a full backend waits up to this many seconds for a free slot instead of being skipped. For a provider's concurrency limit on the last backend of a route (Anthropic refuses past about 20 calls at once per organisation on a new account) |
 | `price_in_inr_per_mtok`, `price_out_inr_per_mtok` | 0 for `local`; **required** for `hosted` | INR per million prompt and completion tokens. A hosted backend without prices refuses to start: it would spend money the budget can't see |
 
@@ -166,6 +167,20 @@ export ROUTES='{"local": ["local"], "default": ["local", "hosted"]}'
 - `qwen3-vl:8b` reasons before answering. Its reasoning arrives in `delta.reasoning` and uses up `max_tokens`, so a small `max_tokens` can return an empty answer.
 - With a reasoning model, the first token that ends the fallback window may be a reasoning token.
 
+## Chain-through: one budget for two gateways
+
+The PC gateway can use the cloud gateway as its hosted backend, so provider keys and the one hosted budget live only in the cloud:
+
+```json
+{"name": "cloud", "kind": "hosted", "base_url": "https://<cloud gateway>/v1", "model": "<cloud route>",
+ "api_key_env": "CLOUD_GATEWAY_KEY", "tokengate": true, "price_in_inr_per_mtok": 0, "price_out_inr_per_mtok": 0}
+```
+
+- **Prices 0 at the PC:** the cloud gateway does the charging, so the PC's own budget never caps hosted calls.
+- **Call logs can be joined:** the cloud's call log gets the same request ID, tag and trace ID as the PC's.
+- **The cloud's budget refusals pass through:** they reach the caller as `429 budget_exhausted`.
+- **Tested here:** `python -m scripts.gate.chain` runs both gateways on one machine; CI runs it on every push.
+
 ## Run as a service (Docker Compose)
 
 `docker-compose.yml` runs the gateway, Postgres for the call log and Prometheus, each with `restart: unless-stopped`. Ollama stays on the host and is reached at `host.docker.internal`.
@@ -192,6 +207,7 @@ Each check is a script that starts a real gateway process (and, where needed, a 
 | Budget burst | `python -m scripts.gate.budget_burst` | 0 hosted calls after the daily cap; refusals are `429 budget_exhausted` | **PASS** (2026-12-05): 160 calls in 3 waves of 50 plus 10 more; 9 served (INR 135 of a 150 cap), 151 refused, 0 backend calls after the first refusal. Also run in CI (small) |
 | Local time to first token | `python -m scripts.gate.ttft` (needs Ollama) | Reported: Brain's baseline for its < 2 s target | 2026-12-05, `qwen3-vl:8b` on an RTX 5060 Ti, 20 warm streamed calls: first token (reasoning included) **p95 110 ms**, p50 70 ms; first *answer* token **p95 5.1 s**, p50 3.1 s (the model reasons first). Cold start: 4.4 s to the first token |
 | Chaos | `python -m scripts.gate.chaos` (needs Ollama and `ANTHROPIC_API_KEY`) | Ollama stopped mid-run during 50 requests (half streamed): calls with no token yet succeed via hosted with the reason logged; streams past their first token end with an error event | **PASS** twice in a row (2026-12-05): 49 calls with no token at the stop all answered by Claude (26 `connect_error`, 23 `breaker_open`); 1 stream cut mid-answer ended with an error event. Before `queue_wait_s` on Claude, 3 of 4 runs had a few 429s from Anthropic's concurrency limit |
+| Chain-through (mechanics) | `python -m scripts.gate.chain` | PC gateway → cloud gateway: calls succeed, tag and trace reach the cloud log, the cloud budget is the only cap | **PASS** with both gateways on one machine (2026-12-05; also in CI). The full check needs the cloud gateway deployed |
 | Budget survives a restart | `pytest tests/test_call_log_postgres.py` | After a restart a key has what it had left | **PASS** in CI against Postgres 16 |
 
 Overhead is a call's time through the gateway minus the median time of the same call straight to the backend, so it includes the gateway's own hop to the backend. With 10 concurrent callers and a fixed backend latency, calls arrive in step, so the tail includes queueing behind each other in the gateway's one event loop.

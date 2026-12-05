@@ -73,3 +73,11 @@ async def test_chaos_reads_a_finished_and_a_cut_stream(tail, done, error_event):
         await run_one(client, call)
     assert call.first_token_at is not None and (call.done, call.error_event) == (done, error_event)
     assert call.end_at >= call.first_token_at
+
+
+def test_chain_through_gate_passes():
+    # Two real gateway processes and a fake provider: deterministic, so it runs on every push.
+    r = subprocess.run([sys.executable, "-m", "scripts.gate.chain"], cwd=ROOT, capture_output=True, text=True,
+                       timeout=90)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "GATE chain-through (mechanics, both gateways local): PASS" in r.stdout

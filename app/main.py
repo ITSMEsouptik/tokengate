@@ -379,7 +379,7 @@ def create_app(
 
         started = time.perf_counter()
         try:
-            result = await state["router"].chat(payload, chain)
+            result = await state["router"].chat(payload, chain, log._forward)
         except BaseException:
             # BaseException also covers CancelledError (client went away):
             # a hold that is never released would shrink the budget for the day.
@@ -446,7 +446,7 @@ def create_app(
         # Ask for usage so streamed replies are charged from real counts.
         upstream_payload = {**payload, "stream_options": {**options, "include_usage": True}}
         try:
-            result = await state["router"].open_stream(upstream_payload, chain)
+            result = await state["router"].open_stream(upstream_payload, chain, log._forward)
         except BaseException:
             budget.release(policy.name, reserved)  # cancelled or crashed before streaming
             raise
@@ -582,6 +582,13 @@ def create_app(
                 return _error(400, "invalid_request",
                               "X-TG-Tag must be 1-64 letters, digits or . _ : / -")
             log.tag = tag
+        # Passed on only to a backend that is another TokenGate (chain-through), so its call
+        # log has the same request ID, tag and trace.
+        log._forward = {"X-Request-ID": log.request_id}
+        if log.tag:
+            log._forward["X-TG-Tag"] = log.tag
+        if log.trace_id:
+            log._forward["traceparent"] = request.headers["traceparent"]
         try:
             payload = await request.json()
         except ValueError:
