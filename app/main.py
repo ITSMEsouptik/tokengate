@@ -19,7 +19,7 @@ from . import metrics
 from .breaker import BackendHealth
 from .config import KINDS, BackendConfig, KeyPolicy, Settings, load_settings
 from .limits import DailyBudget, SlidingWindowLimiter
-from .requestlog import RequestLog, Sink, request_id, stdout_sink, valid_tag
+from .requestlog import RequestLog, Sink, request_id, stdout_sink, trace_id, valid_tag
 from .router import Router, RouteResult
 from .streaming import RelaySession, token_count
 
@@ -402,6 +402,7 @@ def create_app(
     ) -> Response:
         """Runs one request and makes sure it gets exactly one log line, however it ends."""
         log = RequestLog(request_id(request.headers.get("x-request-id")), request.url.path)
+        log.trace_id = trace_id(request.headers.get("traceparent"))
         try:
             response = await handler(request, log)
         except asyncio.CancelledError:
