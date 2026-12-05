@@ -19,7 +19,7 @@ from . import metrics
 from .breaker import BackendHealth
 from .config import KINDS, BackendConfig, KeyPolicy, Settings, load_settings
 from .limits import DailyBudget, SlidingWindowLimiter
-from .requestlog import RequestLog, Sink, request_id, stdout_sink
+from .requestlog import RequestLog, Sink, request_id, stdout_sink, valid_tag
 from .router import Router, RouteResult
 from .streaming import RelaySession, token_count
 
@@ -429,6 +429,14 @@ def create_app(
         if policy is None:
             return _error(401, "unauthorized", "Missing or invalid API key")
         log.key = policy.name
+        tag = request.headers.get("x-tg-tag")
+        if tag is not None:
+            # Refused, not dropped: a silently lost tag would put the call's spend under
+            # no label. Checked before the limits, so a bad tag costs nothing.
+            if not valid_tag(tag):
+                return _error(400, "invalid_request",
+                              "X-TG-Tag must be 1-64 letters, digits or . _ : / -")
+            log.tag = tag
         try:
             payload = await request.json()
         except ValueError:
