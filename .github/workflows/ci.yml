@@ -12,6 +12,21 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # A throwaway Postgres for tests/test_call_log_postgres.py (skipped without it).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: tg
+          POSTGRES_PASSWORD: tg  # CI-only container, not a secret
+          POSTGRES_DB: tg_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tg -d tg_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -25,4 +40,6 @@ jobs:
       - name: Type check
         run: mypy
       - name: Test
-        run: pytest -q
+        run: pytest -q -rs  # -rs lists skipped tests, so a silently skipped Postgres run shows
+        env:
+          TEST_DATABASE_URL: postgresql://tg:tg@localhost:5432/tg_test

@@ -31,6 +31,11 @@ COST = Counter(
     "Spend in INR, from the answering backend's prices and its reported usage",
     ["key", "backend"],
 )
+CALL_LOG = Counter(
+    "tokengate_call_log_rows_total",
+    "Request log lines sent to the call log table: written, failed (database error) or dropped (queue full)",
+    ["outcome"],
+)
 FIRST_TOKEN = Histogram(
     "tokengate_first_token_seconds",
     "Streaming: time from calling a backend to its first token",

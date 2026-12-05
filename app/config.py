@@ -97,6 +97,8 @@ class Settings:
     default_route: str = "default"
     mode: str = "local-first"
     extra: dict = field(default_factory=dict)
+    database_url: str | None = field(default=None, repr=False)  # may hold a password
+    call_log_queue: int = 1_000  # lines waiting for the database before new ones are dropped
 
     def __post_init__(self) -> None:
         # Checked here, not per request, so a bad config stops the gateway at startup.
@@ -260,4 +262,6 @@ def load_settings() -> Settings:
         routes=_parse_routes(os.environ.get("ROUTES")),
         default_route=os.environ.get("DEFAULT_ROUTE", "default"),
         mode=os.environ.get("TG_MODE", "local-first"),
+        database_url=os.environ.get("DATABASE_URL") or None,
+        call_log_queue=int(os.environ.get("CALL_LOG_QUEUE", "1000")),
     )

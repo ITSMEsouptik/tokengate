@@ -17,6 +17,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from . import metrics
 from .breaker import BackendHealth
+from .calllog import CallLog, PostgresWriter, Writer
 from .config import KINDS, BackendConfig, KeyPolicy, Settings, load_settings
 from .limits import DailyBudget, SlidingWindowLimiter
 from .requestlog import RequestLog, Sink, request_id, stdout_sink, trace_id, valid_tag
@@ -110,10 +111,19 @@ def client_ip(request: Request, hops: int) -> str:
 
 
 def create_app(
-    settings: Settings | None = None, client: httpx.AsyncClient | None = None, log_sink: Sink | None = None
+    settings: Settings | None = None, client: httpx.AsyncClient | None = None, log_sink: Sink | None = None,
+    call_log_writer: Writer | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
-    sink = log_sink or stdout_sink()
+    stdout = log_sink or stdout_sink()
+    if call_log_writer is None and settings.database_url:
+        call_log_writer = PostgresWriter(settings.database_url)
+    call_log = CallLog(call_log_writer, settings.call_log_queue) if call_log_writer else None
+
+    def sink(line: str) -> None:
+        stdout(line)
+        if call_log is not None:
+            call_log.offer(line)  # never waits: the database is written off the request path
     key_limiter = SlidingWindowLimiter()
     ip_limiter = SlidingWindowLimiter()
     budget = DailyBudget()
@@ -133,11 +143,16 @@ def create_app(
         if owns_client:
             state["client"] = httpx.AsyncClient()
         state["router"] = Router(state["client"], health)
+        if call_log is not None:
+            call_log.start()
         yield
+        if call_log is not None:
+            await call_log.close()
         if owns_client:
             await state["client"].aclose()
 
     app = FastAPI(title="TokenGate", version="0.2.0", lifespan=lifespan)
+    app.state.call_log = call_log
 
     def find_policy(auth_header: str | None) -> KeyPolicy | None:
         if not auth_header or not auth_header.startswith("Bearer "):
