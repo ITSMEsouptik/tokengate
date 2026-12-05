@@ -150,3 +150,45 @@ async def test_claude_finish_event_reaches_a_caller_who_did_not_ask_for_usage(ma
     r = await post(client, request)
     relayed = [json.loads(e) for e in events(r)[:-1]]
     assert any(c.get("choices") and c["choices"][0].get("finish_reason") == "stop" for c in relayed)
+
+
+# ---- Structured output and images, every backend ------------------------------------
+
+ALL = ["ollama", *CLAUDE]
+
+
+@pytest.mark.parametrize("target", ALL)
+async def test_structured_output_passes_through_and_comes_back_as_matching_json(make_client, target):
+    f = load_fixture(target, "json_schema")
+    lines = []
+    client, fake = await make_client({"a": recorded(target, "json_schema")}, log_sink=lines.append)
+    r = await post(client, f["request"])
+    assert r.status_code == 200
+    assert fake.bodies[0]["response_format"] == f["request"]["response_format"]  # sent on unchanged
+    answer = json.loads(r.json()["choices"][0]["message"]["content"])
+    assert set(answer) == {"color", "reason"} and answer["color"].lower() == "blue"
+    usage = usage_of(f)
+    line = json.loads(lines[-1])
+    assert (line["prompt_tokens"], line["completion_tokens"]) == (usage["prompt_tokens"], usage["completion_tokens"])
+
+
+@pytest.mark.parametrize("target", ALL)
+async def test_an_image_request_passes_the_length_limit_and_reaches_the_backend(make_client, target):
+    # The prompt text is 46 characters, the image's data URL 130: with a limit of 60,
+    # counting the image as text (the bug fixed in PR #29) would refuse it.
+    f = load_fixture(target, "image")
+    client, fake = await make_client({"a": recorded(target, "image")}, max_prompt_chars=60)
+    r = await post(client, f["request"])
+    assert r.status_code == 200
+    assert fake.bodies[0]["messages"] == f["request"]["messages"]
+    assert r.json()["choices"][0]["message"]["content"].strip().lower() == "red"
+
+
+@pytest.mark.parametrize("target", ALL)
+def test_the_budget_holds_at_least_what_each_backend_billed_for_the_image(target):
+    # The hold adds IMAGE_TOKENS per image to the text estimate; real prompt usage for the
+    # recorded 16x16 image must not exceed that (Ollama: 1051, Claude: 24).
+    from app.main import IMAGE_TOKENS, _prompt_chars
+    f = load_fixture(target, "image")
+    held = (_prompt_chars(f["request"]["messages"]) + 3) // 4 + IMAGE_TOKENS
+    assert usage_of(f)["prompt_tokens"] <= held

@@ -1,0 +1,75 @@
+{
+  "scenario": "json_schema",
+  "recorded_at": "2026-12-05T11:38:28+00:00",
+  "target": "ollama",
+  "model": "qwen3-vl:8b",
+  "request": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "What colour is the sky on a clear day? Answer in JSON."
+      }
+    ],
+    "response_format": {
+      "type": "json_schema",
+      "json_schema": {
+        "name": "answer",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": {
+            "color": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "color",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "max_tokens": 800,
+    "model": "qwen3-vl:8b"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "id": "chatcmpl-266",
+    "object": "chat.completion",
+    "created": 1796470708,
+    "model": "qwen3-vl:8b",
+    "system_fingerprint": "fp_ollama",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "{\"color\": \"blue\", \"reason\": \"The sky appears blue on a clear day due to Rayleigh scattering, where shorter blue wavelengths of sunlight are scattered more effectively by the atmosphere.\"}",
+          "reasoning": "We are to answer the question: \"What colour is the sky on a clear day?\" in JSON format.\n The typical answer for a clear day (without clouds) is blue, due to Rayleigh scattering of sunlight by the atmosphere.\n However, note that the color can vary slightly depending on the time of day (e.g., at sunrise/sunset it can be red or orange) but the standard answer for a clear day in general is blue.\n The question says \"on a clear day\", meaning without clouds, and the most common association is blue.\n\n We'll structure the JSON to have a key for the answer.\n\n Example: \n {\n   \"answer\": \"blue\"\n }\n\n But note: sometimes people might say it's blue, but in reality the sky is blue because of the scattering of blue light. However, the question asks for the color, so the answer is blue.\n\n However, let's consider: is it always blue? At noon it's blue, but at dawn/dusk it's not. But the question says \"on a clear day\", which might be interpreted as any clear day, but typically when we say \"the sky on a clear day\" without specifying time, we mean during the day when the sky is clear and blue.\n\n The standard answer is blue.\n\n We'll output:\n\n {\n   \"answer\": \"blue\"\n }"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 24,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens": 312,
+      "total_tokens": 336
+    }
+  },
+  "raw_body": null,
+  "events": null,
+  "timing_s": {
+    "first_byte": 12.289,
+    "total": 12.289
+  }
+}

@@ -16,8 +16,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import struct
 import sys
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -46,6 +48,30 @@ WEATHER_TOOL = {
         "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
     },
 }
+SKY_JSON = "What colour is the sky on a clear day? Answer in JSON."
+# Structured output: the reply must be JSON matching this schema (OpenAI's response_format).
+ANSWER_SCHEMA = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "answer",
+        "strict": True,
+        "schema": {"type": "object", "properties": {"color": {"type": "string"}, "reason": {"type": "string"}},
+                   "required": ["color", "reason"], "additionalProperties": False},
+    },
+}
+
+
+def red_png(size: int = 16) -> str:
+    """A small solid red PNG as a data URL, built here so no image file is needed."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\x00" + b"\xff\x00\x00" * size for _ in range(size))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    import base64
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
 # Reasoning models (qwen3-vl) use up small budgets thinking; 800 left room for an answer
 # in the 29 Nov runs.
 ROOM = 800
@@ -62,6 +88,14 @@ SCENARIOS = {
     # Lattice sends temperature; Claude 4.7+ rejects values below 1 (LIMITS L-070).
     "temperature": ({"messages": ASK, "max_tokens": ROOM, "temperature": 0.2}, "claude"),
     "bad_key": ({"messages": ASK, "max_tokens": ROOM}, "claude"),
+    # Brain and Lattice want JSON they can parse; does each backend honour the schema?
+    "json_schema": ({"messages": [{"role": "user", "content": SKY_JSON}],
+                     "response_format": ANSWER_SCHEMA, "max_tokens": ROOM}, "all"),
+    # An image part (milestone: images don't count toward the prompt length limit).
+    "image": ({"messages": [{"role": "user", "content": [
+                  {"type": "text", "text": "What single colour fills this image? One word."},
+                  {"type": "image_url", "image_url": {"url": red_png()}}]}],
+               "max_tokens": ROOM}, "all"),
 }
 
 
