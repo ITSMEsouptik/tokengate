@@ -97,6 +97,50 @@ async def test_streamed_local_failure_with_hosted_over_budget_is_a_429_that_says
     assert error["type"] == "budget_exhausted" and "claude" in error["message"]
 
 
+async def test_after_a_fallback_the_answering_backends_price_is_charged(make_client):
+    # Two hosted backends with different prices: a 503 from the cheap one, the dear one
+    # answers (ok_body: 3 prompt, 5 completion tokens). Charging the first backend's
+    # price would undercount by about 30 times here.
+    cheap = {"price_in_inr_per_mtok": 10.0, "price_out_inr_per_mtok": 40.0}
+    lines = []
+    client, fake = await make_client({"cheap": 503, "dear": 200}, options={"cheap": cheap, "dear": PRICED},
+                                     log_sink=lines.append, daily_inr=10)
+    r = await post(client, max_tokens=50)
+    expected = (3 * 250 + 5 * 1250) / 1_000_000  # 0.007
+    assert r.status_code == 200 and fake.calls == ["cheap.test", "dear.test"]
+    assert float(r.headers["x-tg-cost-inr"]) == pytest.approx(expected)
+    assert json.loads(lines[-1])["cost_inr"] == pytest.approx(expected)
+
+
+async def test_after_a_streamed_fallback_the_answering_backends_price_is_charged(make_client):
+    cheap = {"price_in_inr_per_mtok": 10.0, "price_out_inr_per_mtok": 40.0}
+    lines = []
+    client, _ = await make_client({"cheap": 503, "dear": sse(*GOOD)}, options={"cheap": cheap, "dear": PRICED},
+                                  log_sink=lines.append, daily_inr=10)
+    r = await post(client, max_tokens=50, stream=True)
+    assert events(r)[-1] == "[DONE]"
+    expected = (7 * 250 + 2 * 1250) / 1_000_000  # GOOD's usage: 7 prompt, 2 completion
+    assert json.loads(lines[-1])["cost_inr"] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_free_local_call_works_with_exactly_nothing_left(make_client, stream):
+    # A local call costs INR 0 and 0 <= 0 left: an empty budget must not block free work.
+    client, fake = await make_client({"local": sse(*GOOD) if stream else 200, "claude": 200},
+                                     kinds={"local": "local"}, options={"local": FREE}, daily_inr=0)
+    r = await post(client, max_tokens=50, stream=stream)
+    assert r.status_code == 200 and fake.calls == ["local.test"]
+
+
+async def test_a_refusal_with_no_affordable_backend_says_what_the_request_needs(make_client):
+    # Nothing fits: the message quotes the cheapest worst case, so the caller can see
+    # how far off the request is (here 50 output tokens at 1 INR each, plus the prompt).
+    client, _ = await make_client({"a": 200}, daily_inr=1)
+    r = await post(client, max_tokens=50)
+    assert r.status_code == 429
+    assert "may cost up to INR 51.0000" in r.json()["error"]["message"]
+
+
 async def test_the_hold_is_the_most_expensive_affordable_backend(make_client):
     # Two hosted backends; any of them may answer, so the hold must cover the dearest.
     # a's worst case is 5 INR (0.1 per output token), b's is 51 (1 per token): the first
