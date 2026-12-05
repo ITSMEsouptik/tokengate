@@ -9,6 +9,7 @@ In memory, like the limits: the gateway runs as one instance.
 """
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 
@@ -44,6 +45,9 @@ class BackendHealth:
         self.opened_at = 0.0
         self.trial_running = False
         self.in_flight = 0
+        # Set (and replaced) by release(), so callers waiting for a slot wake up. Created
+        # lazily: the health object is built before the event loop runs.
+        self._slot_freed: asyncio.Event | None = None
         self._set_state("closed")
 
     def admit(self) -> tuple[str | None, bool]:
@@ -96,6 +100,26 @@ class BackendHealth:
         """Called when the call is over. For a stream that is when it closes, not the first token."""
         self.in_flight -= 1
         metrics.IN_FLIGHT.labels(self.name).set(self.in_flight)
+        freed, self._slot_freed = self._slot_freed, None
+        if freed is not None:
+            freed.set()  # wakes every waiter; they race for the slot in admit()
+
+    async def wait_for_slot(self, deadline: float) -> bool:
+        """Wait until fewer than max_in_flight calls run, or until `deadline` (loop time).
+
+        True when a slot looks free: the caller must still win it with admit(), and wait
+        again if another caller took it first.
+        """
+        loop = asyncio.get_running_loop()
+        while self.max_in_flight is not None and self.in_flight >= self.max_in_flight:
+            if self._slot_freed is None:
+                self._slot_freed = asyncio.Event()
+            try:
+                # A deadline already past times out at once.
+                await asyncio.wait_for(self._slot_freed.wait(), deadline - loop.time())
+            except TimeoutError:
+                return False
+        return True
 
     def skipping(self) -> bool:
         """Would admit() skip this backend for its breaker right now? Changes nothing."""

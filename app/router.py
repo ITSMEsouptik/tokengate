@@ -166,10 +166,19 @@ class Router:
         self.client = client
         self.health = health  # backend name -> breaker and in-flight count
 
-    def _skip(self, backend: BackendConfig, attempts: list[Attempt]) -> tuple[BackendHealth, str | None, bool]:
-        """Ask the backend's health whether to call it; a skip is recorded as an attempt."""
+    async def _skip(
+        self, backend: BackendConfig, attempts: list[Attempt]
+    ) -> tuple[BackendHealth, str | None, bool]:
+        """Ask the backend's health whether to call it; a skip is recorded as an attempt.
+
+        A full backend with queue_wait_s makes the call wait for a free slot first.
+        """
         health = self.health[backend.name]
         skip, trial = health.admit()
+        if skip == "queue_full" and backend.queue_wait_s > 0:
+            deadline = asyncio.get_running_loop().time() + backend.queue_wait_s
+            while skip == "queue_full" and await health.wait_for_slot(deadline):
+                skip, trial = health.admit()  # may be breaker_open now, or lost to another caller
         if skip:
             attempts.append(Attempt(backend.name, skip, 0.0))
             metrics.observe_attempt(backend.name, skip, None)
@@ -182,7 +191,7 @@ class Router:
 
         skipped: list[BackendHealth] = []
         for backend in chain:
-            health, skip, trial = self._skip(backend, attempts)
+            health, skip, trial = await self._skip(backend, attempts)
             if skip:
                 skipped.append(health)
                 continue
@@ -245,7 +254,7 @@ class Router:
 
         skipped: list[BackendHealth] = []
         for backend in chain:
-            health, skip, trial = self._skip(backend, attempts)
+            health, skip, trial = await self._skip(backend, attempts)
             if skip:
                 skipped.append(health)
                 continue

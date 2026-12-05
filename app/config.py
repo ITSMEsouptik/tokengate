@@ -12,6 +12,8 @@ BACKENDS: JSON list. Each entry:
     breaker_failures       failures in a row that open its circuit breaker (default 5)
     breaker_cooldown_s     how long an open breaker skips it before one trial call (default 30)
     max_in_flight          calls at once before it is skipped (default: no limit)
+    queue_wait_s           with max_in_flight: wait up to this long for a free slot instead of
+                           skipping at once (default 0: skip)
     drop_params            request fields this backend refuses, removed before sending
     price_in_inr_per_mtok, price_out_inr_per_mtok
                            INR per million prompt / completion tokens. Required for hosted
@@ -64,6 +66,7 @@ class BackendConfig:
     breaker_failures: int = 5
     breaker_cooldown_s: float = 30.0
     max_in_flight: int | None = None  # None: no limit
+    queue_wait_s: float = 0.0  # 0: a full backend is skipped at once
     # Request fields this backend refuses (e.g. Claude 5.5 answers 400 to `temperature`).
     # Removed from the request sent to this backend only; the caller is told in a header.
     drop_params: tuple[str, ...] = ()
@@ -113,6 +116,11 @@ class Settings:
                 raise ValueError(f"backend {b.name}: breaker_failures must be >= 1 and breaker_cooldown_s > 0")
             if b.max_in_flight is not None and b.max_in_flight < 1:
                 raise ValueError(f"backend {b.name}: max_in_flight must be >= 1 (leave it out for no limit)")
+            if not (math.isfinite(b.queue_wait_s) and b.queue_wait_s >= 0):
+                raise ValueError(f"backend {b.name}: queue_wait_s must be a finite number, 0 or more")
+            if b.queue_wait_s > 0 and b.max_in_flight is None:
+                # Nothing would ever be full, so the setting would silently do nothing.
+                raise ValueError(f"backend {b.name}: queue_wait_s needs max_in_flight")
         if self.mode not in MODES:
             raise ValueError(f"TG_MODE must be one of {MODES}, not {self.mode!r}")
         if self.mode == "hosted-only" and not any(b.kind == "hosted" for b in self.backends):
@@ -174,6 +182,7 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
                 breaker_failures=int(item.get("breaker_failures", 5)),
                 breaker_cooldown_s=float(item.get("breaker_cooldown_s", 30)),
                 max_in_flight=None if item.get("max_in_flight") is None else int(item["max_in_flight"]),
+                queue_wait_s=float(item.get("queue_wait_s", 0)),
                 drop_params=_parse_drop_params(item),
                 **_parse_prices(item),
             )
