@@ -20,6 +20,11 @@ AUTH = {"Authorization": f"Bearer {KEY}"}
 MSG = [{"role": "user", "content": "hi"}]
 
 
+async def restored(client):
+    import asyncio
+    await asyncio.wait_for(client._transport.app.state.budget_restored.wait(), timeout=10)
+
+
 @pytest.fixture
 async def db():
     import asyncpg
@@ -32,6 +37,7 @@ async def db():
 async def test_calls_land_in_the_table_with_the_milestone_columns(make_client, db):
     client, _ = await make_client({"a": 200, "s": sse(*GOOD)}, call_log=PostgresWriter(URL),
                                   routes={"default": ["a"], "streamed": ["s"]})
+    await restored(client)
     tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
     r = await client.post("/v1/chat/completions", json={"messages": MSG},
                           headers={**AUTH, "X-TG-Tag": "brain.s0.research", "traceparent": tp})
@@ -67,6 +73,7 @@ async def test_the_schema_can_be_created_by_every_start(db):
 async def test_spend_per_tag_is_one_query(make_client, db):
     # What the table is for: the owner's "which stage spent today's budget".
     client, _ = await make_client({"a": 200}, call_log=PostgresWriter(URL))
+    await restored(client)
     for tag in ["brain.s0", "brain.s0", "lattice.enrich"]:
         r = await client.post("/v1/chat/completions", json={"messages": MSG}, headers={**AUTH, "X-TG-Tag": tag})
         assert r.status_code == 200
@@ -74,3 +81,20 @@ async def test_spend_per_tag_is_one_query(make_client, db):
     spend = dict(await db.fetch(
         "SELECT tag, sum(cost_inr) FROM call_log WHERE ts >= date_trunc('day', now()) GROUP BY tag"))
     assert spend == {"brain.s0": 16.0, "lattice.enrich": 8.0}
+
+
+async def test_the_budget_survives_a_restart(db):
+    # Gate check "budget survives a restart" against real Postgres: spend 16 of 20 INR,
+    # stop, start a new gateway on the same table, and only 4 are left.
+    import asyncio
+
+    from tests.test_budget_restore import Gateway
+
+    async with Gateway(PostgresWriter(URL), {"a": 200}, daily_inr=20) as gw:
+        await gw.restored()
+        assert [(await gw.post(max_tokens=5)).status_code for _ in range(2)] == [200, 200]
+    async with Gateway(PostgresWriter(URL), {"a": 200}, daily_inr=20) as gw:
+        await asyncio.wait_for(gw.app.state.budget_restored.wait(), timeout=10)
+        r = await gw.post(max_tokens=5)
+        assert r.status_code == 429 and gw.fake.calls == []
+        assert "INR 4.0000 left" in r.json()["error"]["message"]

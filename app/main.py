@@ -4,9 +4,11 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
@@ -29,6 +31,9 @@ DEMO_MAX_TOKENS = 400
 CAP_FIELDS = ("max_tokens", "max_completion_tokens")
 # X-TG-Route values and the backend kinds each one keeps. It only narrows a route's chain.
 ROUTE_CHOICES = {"auto": KINDS, "local": ("local",), "hosted": ("hosted",)}
+# Seconds between attempts to rebuild the budget from the call log while the database is down.
+RESTORE_RETRY_S = 5.0
+logger = logging.getLogger("tokengate")
 
 
 def _error(status: int, type_: str, message: str, headers: dict | None = None) -> JSONResponse:
@@ -119,6 +124,11 @@ def create_app(
     if call_log_writer is None and settings.database_url:
         call_log_writer = PostgresWriter(settings.database_url)
     call_log = CallLog(call_log_writer, settings.call_log_queue) if call_log_writer else None
+    # Set once today's spend has been read back from the call log (L-022). With no call
+    # log there is nothing to read, so it starts set.
+    budget_restored = asyncio.Event()
+    if call_log_writer is None:
+        budget_restored.set()
 
     def sink(line: str) -> None:
         stdout(line)
@@ -143,9 +153,13 @@ def create_app(
         if owns_client:
             state["client"] = httpx.AsyncClient()
         state["router"] = Router(state["client"], health)
+        restoring = None
         if call_log is not None:
             call_log.start()
+            restoring = asyncio.create_task(restore_budget())
         yield
+        if restoring is not None:
+            restoring.cancel()
         if call_log is not None:
             await call_log.close()
         if owns_client:
@@ -153,6 +167,28 @@ def create_app(
 
     app = FastAPI(title="TokenGate", version="0.2.0", lifespan=lifespan)
     app.state.call_log = call_log
+    app.state.budget_restored = budget_restored
+
+    async def restore_budget() -> None:
+        """Add each key's spend so far today (UTC), read from the call log, to the budget.
+
+        Retried until the database answers. Until then `afford` treats every budget as
+        empty: hosted backends are skipped, free local ones still answer.
+        """
+        assert call_log_writer is not None
+        while True:
+            since = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            try:
+                spent = await call_log_writer.spent_today(since)
+            except Exception:
+                logger.exception("budget restore from the call log failed; retrying")
+                await asyncio.sleep(RESTORE_RETRY_S)
+                continue
+            # Nothing hosted has run in this process yet, so nothing is counted twice.
+            for name, amount in spent.items():
+                budget.add(name, amount)
+            budget_restored.set()
+            return
 
     def find_policy(auth_header: str | None) -> KeyPolicy | None:
         if not auth_header or not auth_header.startswith("Bearer "):
@@ -236,6 +272,10 @@ def create_app(
 
     def budget_refusal(policy: KeyPolicy, needed: float, skipped: list[str] | None = None):
         left = budget.remaining(policy.name, policy.daily_inr)
+        if not budget_restored.is_set():
+            message = ("Hosted backends are unavailable until today's spend is restored from the call log "
+                       "(database not reachable yet); local backends still answer")
+            return 429, {"error": {"type": "budget_exhausted", "message": message}}, {}
         message = f"Daily budget too low: INR {left:.4f} left, this request may cost up to INR {needed:.4f}"
         if skipped:
             message = (f"Every affordable backend failed; skipped for the daily budget: {', '.join(skipped)}. "
@@ -248,7 +288,8 @@ def create_app(
         Local backends cost INR 0, so an exhausted budget only takes hosted ones out of
         the chain. The hold is the most expensive kept backend: any of them may answer.
         """
-        left = budget.remaining(policy.name, policy.daily_inr)
+        # Not restored yet: we don't know today's spend, so assume none is left (fail closed).
+        left = budget.remaining(policy.name, policy.daily_inr) if budget_restored.is_set() else 0.0
         costs = {b.name: b.cost_inr(*worst) for b in chain}
         kept = [b for b in chain if costs[b.name] <= left]
         skipped = [b.name for b in chain if costs[b.name] > left]
