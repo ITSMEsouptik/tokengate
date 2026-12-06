@@ -157,14 +157,14 @@ Install [Ollama](https://ollama.com), pull a model, and list it first in a route
 
 ```bash
 export BACKENDS='[
-  {"name":"local","kind":"local","base_url":"http://127.0.0.1:11434/v1","model":"qwen3-vl:8b","connect_timeout_s":2,"first_token_timeout_s":90,"timeout_s":180},
+  {"name":"local","kind":"local","base_url":"http://127.0.0.1:11434/v1","model":"qwen3-vl:8b-instruct","connect_timeout_s":2,"first_token_timeout_s":90,"timeout_s":180},
   {"name":"hosted","kind":"hosted","base_url":"https://generativelanguage.googleapis.com/v1beta/openai","model":"<model>","api_key_env":"GEMINI_API_KEY","timeout_s":60}
 ]'
 export ROUTES='{"local": ["local"], "default": ["local", "hosted"]}'
 ```
 
 - Give `first_token_timeout_s` room for loading the model on the first request.
-- `qwen3-vl:8b` reasons before answering. Its reasoning arrives in `delta.reasoning` and uses up `max_tokens`, so a small `max_tokens` can return an empty answer.
+- Use a model that does not reason. `qwen3-vl:8b` reasons before answering, its reasoning uses up `max_tokens`, and Ollama ignores `think: false` for it: in 5 of 12 test calls with `max_tokens` 1,500 (four different ways of asking it not to reason) the whole budget went on reasoning and the answer was empty, so the gateway fell back to the hosted backend. `qwen3-vl:8b-instruct` has no reasoning step and answered a short question in 4 tokens.
 - With a reasoning model, the first token that ends the fallback window may be a reasoning token.
 
 ## Chain-through: one budget for two gateways
@@ -205,7 +205,7 @@ Each check is a script that starts a real gateway process (and, where needed, a 
 | --- | --- | --- | --- |
 | Gateway overhead | `python -m scripts.gate.overhead` | p95 < 20 ms over a fake backend with a fixed 50 ms latency | **PASS** (2026-12-05, dev PC under WSL2, n=200 per case): p95 2.6 ms plain and 2.0 ms streamed with one caller; 14.1 ms and 16.3 ms with 10 concurrent callers |
 | Budget burst | `python -m scripts.gate.budget_burst` | 0 hosted calls after the daily cap; refusals are `429 budget_exhausted` | **PASS** (2026-12-05): 160 calls in 3 waves of 50 plus 10 more; 9 served (INR 135 of a 150 cap), 151 refused, 0 backend calls after the first refusal. Also run in CI (small) |
-| Local time to first token | `python -m scripts.gate.ttft` (needs Ollama) | Reported: Brain's baseline for its < 2 s target | 2026-12-05, `qwen3-vl:8b` on an RTX 5060 Ti, 20 warm streamed calls: first token (reasoning included) **p95 110 ms**, p50 70 ms; first *answer* token **p95 5.1 s**, p50 3.1 s (the model reasons first). Cold start: 4.4 s to the first token |
+| Local time to first token | `python -m scripts.gate.ttft` (needs Ollama) | Reported: Brain's baseline for its < 2 s target | 2026-12-06, `qwen3-vl:8b-instruct` on an RTX 5060 Ti, 20 warm streamed calls: first token and first *answer* token both **p95 30 ms**, p50 29 ms. Cold start: 333 ms. (The reasoning model `qwen3-vl:8b`, 2026-12-05: first answer token p95 5.1 s, p50 3.1 s, because it reasons first.) |
 | Chaos | `python -m scripts.gate.chaos` (needs Ollama and `ANTHROPIC_API_KEY`) | Ollama stopped mid-run during 50 requests (half streamed): calls with no token yet succeed via hosted with the reason logged; streams past their first token end with an error event | **PASS** twice in a row (2026-12-05): 49 calls with no token at the stop all answered by Claude (26 `connect_error`, 23 `breaker_open`); 1 stream cut mid-answer ended with an error event. Before `queue_wait_s` on Claude, 3 of 4 runs had a few 429s from Anthropic's concurrency limit |
 | Chain-through (mechanics) | `python -m scripts.gate.chain` | PC gateway → cloud gateway: calls succeed, tag and trace reach the cloud log, the cloud budget is the only cap | **PASS** with both gateways on one machine (2026-12-05; also in CI). The full check needs the cloud gateway deployed |
 | Local load shedding (not a gate row) | `python -m scripts.gate.shed` (needs Ollama and `ANTHROPIC_API_KEY`) | With `max_in_flight` 1 on Ollama, simultaneous calls beyond one go to Claude, and the reply says why | **PASS** (2026-12-05): of 3 calls, 1 answered by Ollama, 2 by Claude with `X-TokenGate-Fallback: true`, `X-TG-Route-Used: hosted`, `X-TG-Fallback-Reason: queue_full`. Measured first: this Ollama generates one reply at a time |
