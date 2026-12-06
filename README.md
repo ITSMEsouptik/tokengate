@@ -47,6 +47,7 @@ flowchart LR
 | `DEFAULT_MAX_TOKENS` | Completion cap sent upstream when the client sends none (default 1024). The demo always uses 400. |
 | `DATABASE_URL` | Postgres for the call log (see [Call log](#call-log-postgres)). Unset: no table, stdout only. Holds a password: keep it in `.env`; it is never printed |
 | `CALL_LOG_QUEUE` | Lines waiting for the database before new ones are dropped (default 1000) |
+| `METRICS_ENABLED` | `true` (default) or `false`. `/metrics` has no authentication, so set `false` for a gateway on a public URL: it would otherwise show every key's name, spend and token counts. Anything but `true` or `false` stops the start |
 
 The service refuses to start if `BACKENDS` or `GATEWAY_KEYS` is missing, or if the routes don't fit the backends: a route names an unknown backend, lists one twice or is empty, `DEFAULT_ROUTE` is not a route, a `kind` or `TG_MODE` is not one of its values, backend names repeat, or `TG_MODE` is `hosted-only` with no hosted backend.
 

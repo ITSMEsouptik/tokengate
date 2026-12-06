@@ -107,6 +107,8 @@ class Settings:
     extra: dict = field(default_factory=dict)
     database_url: str | None = field(default=None, repr=False)  # may hold a password
     call_log_queue: int = 1_000  # lines waiting for the database before new ones are dropped
+    # /metrics has no authentication: off for a gateway on a public URL (METRICS_ENABLED=false).
+    metrics_enabled: bool = True
 
     def __post_init__(self) -> None:
         # Checked here, not per request, so a bad config stops the gateway at startup.
@@ -219,6 +221,15 @@ def _parse_flag(item: dict, name: str) -> bool:
     return value
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    if value not in ("true", "false"):  # "off" or "0" would read as truthy or falsy by accident
+        raise ValueError(f"{name} must be true or false, not {value!r}")
+    return value == "true"
+
+
 def _finite_non_negative(value: float) -> bool:
     return math.isfinite(value) and value >= 0
 
@@ -290,4 +301,5 @@ def load_settings() -> Settings:
         mode=os.environ.get("TG_MODE", "local-first"),
         database_url=os.environ.get("DATABASE_URL") or None,
         call_log_queue=int(os.environ.get("CALL_LOG_QUEUE", "1000")),
+        metrics_enabled=_env_flag("METRICS_ENABLED", True),
     )
