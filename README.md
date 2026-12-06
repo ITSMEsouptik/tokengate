@@ -198,6 +198,10 @@ CLOUD_GATEWAY_KEY=$(cat ~/.tokengate-cloud-key) python -m scripts.gate.chain \
 
 The script sends plain and streamed calls until the cloud's budget refuses three, then checks that the tag and trace ID reached the cloud's log and that the cloud made no provider attempt after its first refusal. This deployed mode is tested here against a local gateway standing in for the cloud.
 
+**On the PC (Compose):** `deploy/tokengate.env` has the PC call Claude directly. To chain through the cloud instead, override three variables in your local `.env` (Compose loads it after `deploy/tokengate.env`, so it wins; nothing is committed): `BACKENDS` with the local backend and a `"tokengate": true` backend pointing at the cloud URL (as in the JSON above, `timeout_s` 90 to cover a cold start and the budget restore), `ROUTES` naming that backend instead of the direct Claude one, and `CLOUD_GATEWAY_KEY`. Then `docker compose up -d gateway`. With the local model down, a call to the `tokengate` route is answered by the cloud (`X-TokenGate-Backend: cloud`, `X-TG-Cost-INR: 0.000000` at the PC) and the same request ID, tag and trace ID are in the cloud's log.
+
+- **One cap for hosted spend:** only the cloud gateway's key limit counts. The PC's per-key daily limits no longer cover hosted calls, because the cloud backend is priced 0 at the PC: one caller can use the whole cloud allowance. Give each caller its own cloud key if that matters.
+
 ## Run as a service (Docker Compose)
 
 `docker-compose.yml` runs the gateway, Postgres for the call log and Prometheus, each with `restart: unless-stopped`. Ollama stays on the host and is reached at `host.docker.internal`.
