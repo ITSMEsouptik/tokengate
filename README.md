@@ -182,16 +182,21 @@ The PC gateway can use the cloud gateway as its hosted backend, so provider keys
 - **The cloud's budget refusals pass through:** they reach the caller as `429 budget_exhausted`.
 - **Tested here:** `python -m scripts.gate.chain` runs both gateways on one machine; CI runs it on every push.
 
-To run the cloud side on a VM: the same Compose file, with `TG_MODE=hosted-only` added to the VM's `.env` (it drops the local backend from every route), a `GATEWAY_KEYS` entry for the PC with a small `daily_inr`, and the ports left bound to `127.0.0.1`. Reach it from the PC through an SSH tunnel, then check the chain against the deployed gateway, reading the cloud's own log over SSH:
+To run the cloud side on Google Cloud Run (scale to zero, one instance, hosted-only), with a serverless Postgres such as Neon for the call log:
 
 ```bash
-ssh -N -L 18080:127.0.0.1:8080 <vm> &
-CLOUD_GATEWAY_KEY=<the PC's key at the cloud> python -m scripts.gate.chain \
-  --cloud-url http://127.0.0.1:18080/v1 \
-  --cloud-log-cmd "ssh <vm> 'cd tokengate && docker compose logs --no-log-prefix gateway'"
+GCP_PROJECT=<project> DATABASE_URL_FILE=~/neon.url deploy/cloud-run.sh
 ```
 
-The script sends plain and streamed calls until the cloud's budget refuses three, then checks that the tag and trace ID reached the cloud's log and that the cloud made no provider attempt after its first refusal. This deployed mode is tested here against a local gateway standing in for the cloud; it has not yet run against a real VM.
+The script builds the image from a clean copy of `HEAD`, keeps the provider key, the database URL and the PC's gateway key in Secret Manager (read from files, never printed), switches `/metrics` off (`METRICS_ENABLED=false`) because the URL is public, and prints the service URL. The PC's key at the cloud is made once into `~/.tokengate-cloud-key` with a small daily cap; raise `CLOUD_KEY_DAILY_INR` for real use. Then check the chain against the deployed gateway, reading the cloud's own log with `gcloud`:
+
+```bash
+CLOUD_GATEWAY_KEY=$(cat ~/.tokengate-cloud-key) python -m scripts.gate.chain \
+  --cloud-url <service URL>/v1 --cloud-model hosted \
+  --cloud-log-cmd "gcloud logging read 'resource.type=cloud_run_revision AND jsonPayload.event=request' --project <project> --freshness=1h --limit=200 --format=json"
+```
+
+The script sends plain and streamed calls until the cloud's budget refuses three, then checks that the tag and trace ID reached the cloud's log and that the cloud made no provider attempt after its first refusal. This deployed mode is tested here against a local gateway standing in for the cloud.
 
 ## Run as a service (Docker Compose)
 

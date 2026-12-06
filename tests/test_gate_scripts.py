@@ -149,3 +149,35 @@ def test_chain_through_deployed_mode_does_not_mistake_a_rate_limit_for_the_budge
     out = capsys.readouterr().out
     assert code == 1
     assert "FAIL  past the cloud budget the caller gets its 429 budget_exhausted" in out
+
+
+def test_chain_through_deployed_mode_uses_the_cloud_route_name_it_is_given(tmp_path, monkeypatch, capsys):
+    # A deployed cloud has named routes, not a "default" one: --cloud-model picks the route.
+    from scripts.gate import chain
+    from scripts.gate.servers import fake_backend, gateway
+
+    cloud, fake = 18351, 18352
+    provider = {"name": "provider", "kind": "hosted", "base_url": f"http://127.0.0.1:{fake}/v1", "model": "fake",
+                "price_in_inr_per_mtok": 1_000_000, "price_out_inr_per_mtok": 1_000_000}
+    keys = {"cloud-key": {"name": "pc", "rpm": 1000, "daily_inr": 60}}
+    monkeypatch.setenv("CLOUD_GATEWAY_KEY", "cloud-key")
+    args = ["--cloud-url", f"http://127.0.0.1:{cloud}/v1", "--cloud-log-cmd", f"cat {tmp_path}/gateway-{cloud}.log"]
+    with fake_backend(fake, 10, tmp_path), gateway(cloud, [provider], keys, tmp_path, TG_MODE="hosted-only",
+                                                    ROUTES='{"hosted": ["provider"]}', DEFAULT_ROUTE="hosted"):
+        assert chain.main(args + ["--cloud-model", "hosted"]) == 0
+        capsys.readouterr()
+        assert chain.main(args + ["--cloud-model", "no-such-route"]) == 1
+    assert "FAIL  a plain call succeeds through the chain" in capsys.readouterr().out
+
+
+def test_the_cloud_log_is_read_from_raw_lines_and_from_gcloud_json():
+    from scripts.gate.chain import _json_lines
+
+    entry = {"event": "request", "request_id": "chain-1", "tag": "brain.chain"}
+    other = {"event": "something else"}
+    raw = "noise\n" + json.dumps(entry) + "\n" + json.dumps(other) + "\n{broken\n"
+    assert _json_lines(raw) == [entry]
+    gcloud = json.dumps([{"jsonPayload": entry, "severity": "DEFAULT"}, {"textPayload": "plain"},
+                         {"jsonPayload": other}])
+    assert _json_lines(gcloud) == [entry]
+    assert _json_lines("[not json") == []

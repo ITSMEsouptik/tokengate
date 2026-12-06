@@ -20,6 +20,7 @@ cap should allow 2 to 6 calls at the provider's real prices (INR 0.03 for Haiku 
 90/450 per million tokens), so the budget runs out within the script's calls:
 
     CLOUD_GATEWAY_KEY=... python -m scripts.gate.chain --cloud-url https://cloud.example/v1 \
+        --cloud-model hosted \
         --cloud-log-cmd "ssh vm 'cd tokengate && docker compose logs --no-log-prefix gateway'"
 """
 from __future__ import annotations
@@ -52,17 +53,25 @@ def call(client: httpx.Client, i: int, stream: bool = False) -> httpx.Response:
 
 
 def _json_lines(text: str) -> list[dict]:
-    out = []
-    for line in text.splitlines():
-        if line.startswith("{"):
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass
+    """The gateway's request log lines, from raw stdout lines (docker compose logs) or from
+    `gcloud logging read --format=json`, a JSON array of entries with a `jsonPayload`."""
+    out: list[dict] = []
+    if text.lstrip().startswith("["):
+        try:
+            out = [e["jsonPayload"] for e in json.loads(text) if isinstance(e.get("jsonPayload"), dict)]
+        except (json.JSONDecodeError, AttributeError):
+            pass
+    else:
+        for line in text.splitlines():
+            if line.startswith("{"):
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
     return [e for e in out if e.get("event") == "request"]
 
 
-def run_deployed(url: str, key_env: str, log_cmd: str, max_calls: int) -> int:
+def run_deployed(url: str, key_env: str, log_cmd: str, max_calls: int, model: str) -> int:
     """The same checks, with the cloud gateway deployed elsewhere and a real provider behind it."""
     cloud_key = os.environ.get(key_env)
     if not cloud_key:
@@ -70,7 +79,7 @@ def run_deployed(url: str, key_env: str, log_cmd: str, max_calls: int) -> int:
         return 2
     pc_backends = [
         {"name": "ollama", "kind": "local", "base_url": "http://127.0.0.1:9/v1", "model": "m", "timeout_s": 2},
-        {"name": "cloud", "kind": "hosted", "base_url": url.rstrip("/"), "model": "default",
+        {"name": "cloud", "kind": "hosted", "base_url": url.rstrip("/"), "model": model,
          "api_key_env": "CLOUD_GATEWAY_KEY", "tokengate": True, "timeout_s": 60,
          "price_in_inr_per_mtok": 0, "price_out_inr_per_mtok": 0},
     ]
@@ -112,12 +121,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cloud-url", help="base URL of a deployed cloud gateway, ending in /v1")
     ap.add_argument("--cloud-key-env", default="CLOUD_GATEWAY_KEY")
     ap.add_argument("--cloud-log-cmd", help="command that prints the cloud gateway's JSON log lines")
+    ap.add_argument("--cloud-model", default="default", help="the cloud gateway's route name for hosted calls")
     ap.add_argument("--max-calls", type=int, default=12)
     args = ap.parse_args(argv)
     if args.cloud_url:
         if not args.cloud_log_cmd:
             ap.error("--cloud-log-cmd is required with --cloud-url")
-        return run_deployed(args.cloud_url, args.cloud_key_env, args.cloud_log_cmd, args.max_calls)
+        return run_deployed(args.cloud_url, args.cloud_key_env, args.cloud_log_cmd, args.max_calls, args.cloud_model)
     provider = {"name": "provider", "kind": "hosted", "base_url": f"http://127.0.0.1:{FAKE}/v1", "model": "fake",
                 "price_in_inr_per_mtok": 1_000_000, "price_out_inr_per_mtok": 1_000_000}
     cloud_keys = {CLOUD_KEY: {"name": "pc", "rpm": 1000, "daily_inr": 60}}
