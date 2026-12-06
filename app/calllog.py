@@ -85,15 +85,23 @@ class PostgresWriter:
     gateway serves calls with the database down, and a failed connect is retried with
     the next batch."""
 
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, command_timeout: float = 30.0):
         self.dsn = dsn
+        # A connection a NAT or proxy dropped silently never answers: without a limit
+        # one write would wait forever and the queue behind it would fill.
+        self.command_timeout = command_timeout
         self.pool = None
 
     async def _connect(self):
         if self.pool is None:
             import asyncpg  # type: ignore[import-untyped]  # no stubs; only needed with a database
 
-            pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=2, timeout=5)
+            # A serverless Postgres (Neon) suspends an idle compute after 5 minutes and
+            # takes a moment to wake: close our idle connections well before that, and
+            # give a cold connect time to finish.
+            pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=2, timeout=15,
+                                             max_inactive_connection_lifetime=120,
+                                             command_timeout=self.command_timeout)
             try:
                 async with pool.acquire() as conn:
                     await conn.execute(SCHEMA)
@@ -103,16 +111,28 @@ class PostgresWriter:
             self.pool = pool
         return self.pool
 
+    async def _run(self, operation):
+        """Run `operation(pool)`. A connection the server or the network dropped (a
+        suspended serverless compute, an idle NAT) shows up as different errors depending
+        on timing, even asyncpg's InternalClientError, or as silence that `command_timeout`
+        ends. asyncpg's pool discards the failed connection itself, so any failure gets one
+        retry; a real fault (a bad row) fails again and is reported as before.
+
+        Retry cost: if the server committed a batch and the connection died before the
+        answer, the retry writes it twice: spend is over-counted, never lost (LIMITS)."""
+        try:
+            return await operation(await self._connect())
+        except Exception:
+            return await operation(await self._connect())
+
     async def write(self, rows: list[tuple]) -> None:
-        pool = await self._connect()
-        await pool.executemany(INSERT, rows)
+        await self._run(lambda pool: pool.executemany(INSERT, rows))
 
     async def spent_today(self, since: datetime) -> dict[str, float]:
         """INR spent per key (policy name) since `since`: rebuilds the budget at startup."""
-        pool = await self._connect()
-        rows = await pool.fetch(
+        rows = await self._run(lambda pool: pool.fetch(
             "SELECT key, sum(cost_inr) AS spent FROM call_log "
-            "WHERE ts >= $1 AND key IS NOT NULL GROUP BY key", since)
+            "WHERE ts >= $1 AND key IS NOT NULL GROUP BY key", since))
         return {r["key"]: r["spent"] for r in rows}
 
     async def close(self) -> None:

@@ -98,3 +98,113 @@ async def test_the_budget_survives_a_restart(db):
         r = await gw.post(max_tokens=5)
         assert r.status_code == 429 and gw.fake.calls == []
         assert "INR 4.0000 left" in r.json()["error"]["message"]
+
+
+def _row():
+    from datetime import UTC, datetime
+
+    from app.calllog import to_row
+    line = json.dumps({"request_id": "r", "path": "/v1/chat/completions", "stream": False, "key": "k",
+                       "prompt_tokens": 1, "completion_tokens": 1, "usage_estimated": False, "cost_inr": 2.0})
+    return to_row(datetime.now(UTC), line)
+
+
+async def _drop_every_other_connection(conn):
+    # What a serverless Postgres does when it suspends an idle compute (Neon: after 5 minutes).
+    await conn.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                       "WHERE pid <> pg_backend_pid() AND datname = current_database()")
+
+
+async def test_a_write_after_the_server_dropped_the_connections_still_lands(db):
+    writer = PostgresWriter(URL)
+    await writer.write([_row()])
+    await _drop_every_other_connection(db)
+    await writer.write([_row()])
+    assert await db.fetchval("SELECT count(*) FROM call_log") == 2
+    await writer.close()
+
+
+async def test_the_budget_restore_after_the_server_dropped_the_connections_still_reads(db):
+    from datetime import UTC, datetime, timedelta
+    writer = PostgresWriter(URL)
+    await writer.write([_row()])
+    await _drop_every_other_connection(db)
+    spent = await writer.spent_today(datetime.now(UTC) - timedelta(hours=1))
+    assert spent == {"k": 2.0}
+    await writer.close()
+
+
+async def test_a_bad_row_still_fails_after_the_retry(db):
+    # The retry is for dead connections, not a way to hide a rejected row.
+    writer = PostgresWriter(URL)
+    good = list(_row())
+    bad = list(_row())
+    bad[COLUMNS.index("request_id")] = None  # NOT NULL in the table
+    with pytest.raises(Exception, match="request_id"):
+        await writer.write([tuple(good), tuple(bad)])
+    assert await db.fetchval("SELECT count(*) FROM call_log") == 0  # one failing row loses the batch (L-103)
+    await writer.close()
+
+
+async def test_a_write_still_lands_when_both_pool_connections_were_dropped(db):
+    # The pool holds up to two connections: a retry on the same pool could pick the second dead one.
+    import asyncio
+    writer = PostgresWriter(URL)
+    await asyncio.gather(writer.write([_row()]), writer.write([_row()]))
+    await _drop_every_other_connection(db)
+    await writer.write([_row()])
+    assert await db.fetchval("SELECT count(*) FROM call_log") == 3
+    await writer.close()
+
+
+class SilentableProxy:
+    """A TCP proxy to Postgres whose existing connections can be made to go silent: bytes
+    are swallowed, nothing is closed. This is how an idle NAT or a suspended serverless
+    compute looks from the client: the socket is open and never answers."""
+
+    def __init__(self, host, port):
+        self.target, self.epoch, self.server = (host, port), 0, None
+
+    async def start(self):
+        import asyncio
+        self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        return self.server.sockets[0].getsockname()[1]
+
+    def go_silent(self):
+        self.epoch += 1  # connections made so far are black-holed; new ones work
+
+    async def _handle(self, reader, writer):
+        import asyncio
+        epoch = self.epoch
+        up_reader, up_writer = await asyncio.open_connection(*self.target)
+
+        async def pipe(src, dst):
+            try:
+                while data := await src.read(65536):
+                    if epoch == self.epoch:
+                        dst.write(data)
+                        await dst.drain()
+            except ConnectionError:
+                pass
+            finally:
+                dst.close()
+
+        await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
+
+    async def stop(self):
+        self.server.close()
+
+
+async def test_a_write_still_lands_when_the_connections_went_silent(db):
+    import asyncio
+    from urllib.parse import urlsplit
+    target = urlsplit(URL)
+    proxy = SilentableProxy(target.hostname, target.port)
+    port = await proxy.start()
+    writer = PostgresWriter(URL.replace(f":{target.port}/", f":{port}/"), command_timeout=1.0)
+    await asyncio.gather(writer.write([_row()]), writer.write([_row()]))  # two live connections
+    proxy.go_silent()
+    await asyncio.wait_for(writer.write([_row()]), timeout=10)
+    assert await db.fetchval("SELECT count(*) FROM call_log") == 3
+    await writer.close()
+    await proxy.stop()
