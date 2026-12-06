@@ -109,6 +109,8 @@ class Settings:
     call_log_queue: int = 1_000  # lines waiting for the database before new ones are dropped
     # /metrics has no authentication: off for a gateway on a public URL (METRICS_ENABLED=false).
     metrics_enabled: bool = True
+    # /docs, /redoc and /openapi.json need no key: off for a gateway on a public URL (DOCS_ENABLED=false).
+    docs_enabled: bool = True
 
     def __post_init__(self) -> None:
         # Checked here, not per request, so a bad config stops the gateway at startup.
@@ -308,4 +310,5 @@ def load_settings() -> Settings:
         database_url=os.environ.get("DATABASE_URL") or None,
         call_log_queue=int(os.environ.get("CALL_LOG_QUEUE", "1000")),
         metrics_enabled=_env_flag("METRICS_ENABLED", True),
+        docs_enabled=_env_flag("DOCS_ENABLED", True),
     )
