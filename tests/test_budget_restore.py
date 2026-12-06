@@ -4,6 +4,7 @@ backends are skipped (fail closed: a forgotten budget is a full budget), while l
 which cost nothing, still answer.
 """
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -13,6 +14,7 @@ import app.main as main_module
 from app.main import create_app
 from tests.conftest import KEY, FakeBackends, make_settings
 from tests.test_call_log import MemoryWriter
+from tests.test_streaming import GOOD, sse
 
 AUTH = {"Authorization": f"Bearer {KEY}"}
 MSG = [{"role": "user", "content": "hi"}]
@@ -193,3 +195,61 @@ async def test_the_restore_waits_between_retries(monkeypatch):
     async with Gateway(Down(), {"a": 200}, daily_inr=20):
         await asyncio.sleep(0.35)
     assert 2 <= len(tries) <= 6  # about one try per 0.1 s, not a busy loop
+
+
+class SlowWriter(SpendWriter):
+    """A restore that takes a while: a cold Cloud Run instance waking a suspended Neon database."""
+
+    def __init__(self, delay_s):
+        super().__init__()
+        self.delay_s = delay_s
+
+    async def spent_today(self, since):
+        await asyncio.sleep(self.delay_s)
+        return await super().spent_today(since)
+
+
+async def test_a_hosted_call_that_arrives_during_the_restore_waits_for_it(monkeypatch):
+    # The first call after a scale-to-zero cold start arrives while the budget is still being
+    # read back from the database. It used to be refused at once (429 budget_exhausted).
+    monkeypatch.setattr(main_module, "RESTORE_WAIT_S", 5.0)
+    writer = SlowWriter(0.3)
+    writer.rows.append({"ts": datetime.now(UTC), "key": "demo", "cost_inr": 12.0})
+    async with Gateway(writer, {"a": 200}, daily_inr=20) as gw:
+        assert not gw.app.state.budget_restored.is_set()
+        r = await gw.post(max_tokens=5)  # 8 INR of the 8 left, once the restore has run
+        assert r.status_code == 200 and gw.fake.calls == ["a.test"]
+        assert gw.app.state.budget_restored.is_set()
+        assert (await gw.post(max_tokens=5)).status_code == 429  # the restored spend counts
+
+
+async def test_a_streamed_hosted_call_during_the_restore_waits_for_it_too(monkeypatch):
+    monkeypatch.setattr(main_module, "RESTORE_WAIT_S", 5.0)
+    async with Gateway(SlowWriter(0.2), {"a": sse(*GOOD)}, daily_inr=20) as gw:
+        r = await gw.post(max_tokens=5, stream=True)
+        assert r.status_code == 200 and "[DONE]" in r.text
+
+
+async def test_a_call_waits_no_longer_than_the_limit_then_the_refusal_stands(monkeypatch):
+    monkeypatch.setattr(main_module, "RESTORE_RETRY_S", 0.01)
+    monkeypatch.setattr(main_module, "RESTORE_WAIT_S", 0.3)
+    writer = SpendWriter()
+    writer.down = True
+    async with Gateway(writer, {"a": 200}, daily_inr=20) as gw:
+        started = time.monotonic()
+        r = await gw.post(max_tokens=5)
+        waited = time.monotonic() - started
+        assert r.status_code == 429 and "restored" in r.json()["error"]["message"]
+        assert 0.25 <= waited < 2.0 and gw.fake.calls == []
+
+
+async def test_a_local_only_call_does_not_wait_for_the_restore(monkeypatch):
+    # A free local backend needs no budget: it must answer while the restore is still running.
+    monkeypatch.setattr(main_module, "RESTORE_WAIT_S", 5.0)
+    async with Gateway(SlowWriter(3.0), {"local": 200}, kinds={"local": "local"},
+                       options={"local": {"price_in_inr_per_mtok": 0.0, "price_out_inr_per_mtok": 0.0}},
+                       daily_inr=20) as gw:
+        started = time.monotonic()
+        r = await gw.post(max_tokens=5)
+        assert r.status_code == 200 and time.monotonic() - started < 1.0
+        assert not gw.app.state.budget_restored.is_set()
