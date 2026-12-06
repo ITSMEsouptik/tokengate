@@ -304,3 +304,50 @@ async def test_the_pool_does_not_keep_a_connection_a_serverless_database_will_su
     assert seen["min_size"] == 0
     assert seen["max_inactive_connection_lifetime"] < 300  # before Neon's 5-minute suspend
     assert seen["command_timeout"] > 0 and seen["timeout"] > 0
+
+
+async def test_the_retry_runs_on_a_fresh_pool_not_on_the_failed_one(monkeypatch):
+    # Two stale connections in one pool: a retry on the same pool can pick the second dead one
+    # before the driver has noticed (it failed CI once). The retry must get a new pool, and the
+    # old one must be thrown away. Deterministic: fake pools, no timing.
+    import asyncpg
+
+    from app.calllog import PostgresWriter
+
+    pools = []
+
+    class Conn:
+        async def execute(self, *_):
+            pass
+
+    class Acquire:
+        async def __aenter__(self):
+            return Conn()
+
+        async def __aexit__(self, *_):
+            return False
+
+    class FakePool:
+        def __init__(self, fails):
+            self.fails, self.terminated, self.written = fails, False, []
+
+        def acquire(self):
+            return Acquire()
+
+        async def executemany(self, _sql, rows):
+            if self.fails:
+                raise asyncpg.exceptions.InternalClientError("stale connection")
+            self.written.extend(rows)
+
+        def terminate(self):
+            self.terminated = True
+
+    async def create_pool(dsn, **kwargs):
+        pools.append(FakePool(fails=len(pools) == 0))  # the first pool is the stale one
+        return pools[-1]
+
+    monkeypatch.setattr(asyncpg, "create_pool", create_pool)
+    writer = PostgresWriter("postgresql://x/y")
+    await writer.write([("row",)])
+    assert len(pools) == 2 and pools[0].terminated and not pools[1].terminated
+    assert pools[1].written == [("row",)] and writer.pool is pools[1]
