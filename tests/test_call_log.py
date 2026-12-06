@@ -268,3 +268,39 @@ async def test_the_default_batch_is_up_to_100_rows():
     writer.gate.set()
     await log.close()
     assert sizes == [1, 100, 100, 49]
+
+
+async def test_the_pool_does_not_keep_a_connection_a_serverless_database_will_suspend(monkeypatch):
+    # asyncpg never closes the last `min_size` connections for being idle, and the one it keeps
+    # is the one that goes stale after a suspend (Neon: 5 idle minutes). So min_size is 0 and
+    # idle connections are closed sooner than the suspend. Measured: min_size=1 left one open.
+    import asyncpg
+
+    from app.calllog import PostgresWriter
+
+    seen = {}
+
+    class Conn:
+        async def execute(self, *_):
+            pass
+
+    class Acquire:
+        async def __aenter__(self):
+            return Conn()
+
+        async def __aexit__(self, *_):
+            return False
+
+    class FakePool:
+        def acquire(self):
+            return Acquire()
+
+    async def create_pool(dsn, **kwargs):
+        seen.update(kwargs)
+        return FakePool()
+
+    monkeypatch.setattr(asyncpg, "create_pool", create_pool)
+    await PostgresWriter("postgresql://x/y")._connect()
+    assert seen["min_size"] == 0
+    assert seen["max_inactive_connection_lifetime"] < 300  # before Neon's 5-minute suspend
+    assert seen["command_timeout"] > 0 and seen["timeout"] > 0

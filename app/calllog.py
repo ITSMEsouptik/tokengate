@@ -98,8 +98,10 @@ class PostgresWriter:
 
             # A serverless Postgres (Neon) suspends an idle compute after 5 minutes and
             # takes a moment to wake: close our idle connections well before that, and
-            # give a cold connect time to finish.
-            pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=2, timeout=15,
+            # give a cold connect time to finish. min_size 0: asyncpg never closes the
+            # last `min_size` connections for being idle, and the one it keeps is the
+            # one that goes stale (measured: min_size 1 left 1 open after the idle limit).
+            pool = await asyncpg.create_pool(self.dsn, min_size=0, max_size=2, timeout=15,
                                              max_inactive_connection_lifetime=120,
                                              command_timeout=self.command_timeout)
             try:
