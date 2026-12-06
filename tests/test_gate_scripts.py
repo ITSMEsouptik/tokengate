@@ -181,3 +181,16 @@ def test_the_cloud_log_is_read_from_raw_lines_and_from_gcloud_json():
                          {"jsonPayload": other}])
     assert _json_lines(gcloud) == [entry]
     assert _json_lines("[not json") == []
+
+
+def test_gate_gateways_do_not_inherit_a_database_from_the_shell(monkeypatch):
+    # A DATABASE_URL in the developer's shell or .env (a real Neon database, say) must not
+    # make a gate script's throwaway gateway write its test calls there.
+    from scripts.gate.servers import child_env
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://real-database")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "kept")
+    assert "DATABASE_URL" not in child_env({})
+    assert child_env({})["ANTHROPIC_API_KEY"] == "kept"
+    # A script that really wants one passes it explicitly.
+    assert child_env({"DATABASE_URL": "postgresql://on-purpose"})["DATABASE_URL"] == "postgresql://on-purpose"

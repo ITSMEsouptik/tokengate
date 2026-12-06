@@ -33,10 +33,20 @@ def _wait(url: str, proc: subprocess.Popen, timeout_s: float = 20) -> None:
     raise RuntimeError(f"{url} not up after {timeout_s} s")
 
 
+# Settings that would point a throwaway gateway at a real service. Not inherited from the
+# shell: a script that wants one passes it explicitly.
+NOT_INHERITED = ("DATABASE_URL",)
+
+
+def child_env(env: dict) -> dict:
+    inherited = {k: v for k, v in os.environ.items() if k not in NOT_INHERITED}
+    return {**inherited, **env}
+
+
 @contextmanager
 def process(args: list[str], env: dict, ready_url: str, log_path: Path):
     with open(log_path, "w") as log:
-        proc = subprocess.Popen(args, cwd=ROOT, env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(args, cwd=ROOT, env=child_env(env), stdout=log, stderr=subprocess.STDOUT)
         try:
             _wait(ready_url, proc)
             yield proc
