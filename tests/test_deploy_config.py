@@ -63,6 +63,7 @@ def test_the_cloud_run_script_switches_metrics_off():
     # set METRICS_ENABLED=false, and a script can't be unit tested, so pin the line.
     script = (DEPLOY_ENV.parent / "cloud-run.sh").read_text()
     assert '"METRICS_ENABLED": "false"' in script and '"TG_MODE": "hosted-only"' in script
+    assert '"DOCS_ENABLED": "false"' in script
 
 
 def test_the_deployed_claude_prices_follow_haiku_5_5_list_price(deployed):

@@ -12,7 +12,7 @@
 #   --min-instances 0   pay only while it works (the PC gateway calls it as the hosted backend)
 #   --max-instances 1   the budget and circuit breaker live in one process's memory
 #   --no-cpu-throttling the call log is written after the response; throttled CPU would starve it
-#   METRICS_ENABLED=false  /metrics has no authentication and the URL is public
+#   METRICS_ENABLED=false, DOCS_ENABLED=false  /metrics and the API docs have no authentication and the URL is public
 set -euo pipefail
 
 : "${GCP_PROJECT:?set GCP_PROJECT}"
@@ -73,7 +73,7 @@ for line in open(sys.argv[1]):
     if line and not line.startswith("#"):
         k, _, v = line.partition("=")
         env[k] = v
-env.update({"TG_MODE": "hosted-only", "METRICS_ENABLED": "false"})
+env.update({"TG_MODE": "hosted-only", "METRICS_ENABLED": "false", "DOCS_ENABLED": "false"})
 for k, v in env.items():  # YAML: a JSON string is a valid double-quoted scalar
     print(f"{k}: {json.dumps(v)}")
 PY

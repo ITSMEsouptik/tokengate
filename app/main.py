@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import anyio
 import httpx
@@ -199,7 +200,9 @@ def create_app(
         if owns_client:
             await state["client"].aclose()
 
-    app = FastAPI(title="TokenGate", version="0.2.0", lifespan=lifespan)
+    # With the docs off, FastAPI serves none of /docs, /redoc and /openapi.json.
+    docs: dict[str, Any] = {} if settings.docs_enabled else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    app = FastAPI(title="TokenGate", version="0.2.0", lifespan=lifespan, **docs)
     app.state.call_log = call_log
     app.state.budget_restored = budget_restored
 

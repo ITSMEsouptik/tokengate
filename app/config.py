@@ -109,6 +109,8 @@ class Settings:
     call_log_queue: int = 1_000  # lines waiting for the database before new ones are dropped
     # /metrics has no authentication: off for a gateway on a public URL (METRICS_ENABLED=false).
     metrics_enabled: bool = True
+    # /docs, /redoc and /openapi.json need no key: off for a gateway on a public URL (DOCS_ENABLED=false).
+    docs_enabled: bool = True
 
     def __post_init__(self) -> None:
         # Checked here, not per request, so a bad config stops the gateway at startup.
@@ -174,7 +176,7 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
         if "kind" not in item:
             # No default: a forgotten kind would silently treat a local model as hosted.
             raise ValueError(f"backend {item.get('name')}: kind is required (one of {KINDS})")
-        out.append(
+        backend = (
             BackendConfig(
                 name=item["name"],
                 base_url=item["base_url"].rstrip("/"),
@@ -194,6 +196,12 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
                 **_parse_prices(item),
             )
         )
+        if backend.tokengate and (backend.price_in_inr_per_mtok or backend.price_out_inr_per_mtok):
+            # The upstream gateway does the charging; pricing the hop here would charge the
+            # same call to this gateway's budget as well and halve the effective cap.
+            raise ValueError(f"backend {backend.name}: a tokengate backend must be priced 0 "
+                             "(the upstream gateway charges the call)")
+        out.append(backend)
     return out
 
 
@@ -302,4 +310,5 @@ def load_settings() -> Settings:
         database_url=os.environ.get("DATABASE_URL") or None,
         call_log_queue=int(os.environ.get("CALL_LOG_QUEUE", "1000")),
         metrics_enabled=_env_flag("METRICS_ENABLED", True),
+        docs_enabled=_env_flag("DOCS_ENABLED", True),
     )

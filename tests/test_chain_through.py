@@ -120,3 +120,24 @@ def test_the_flag_is_read_from_config(monkeypatch):
 def test_the_flag_must_be_a_boolean(monkeypatch, bad):
     with pytest.raises(ValueError, match="tokengate"):
         _load(monkeypatch, {"tokengate": bad})
+
+
+def _backends_json(price_in, price_out):
+    return json.dumps([{"name": "cloud", "kind": "hosted", "base_url": "http://cloud.test/v1", "model": "hosted",
+                        "tokengate": True, "price_in_inr_per_mtok": price_in, "price_out_inr_per_mtok": price_out}])
+
+
+@pytest.mark.parametrize("price_in, price_out", [(1, 0), (0, 1), (9.6, 48)])
+def test_a_tokengate_backend_must_be_priced_zero(monkeypatch, price_in, price_out):
+    # The upstream gateway charges. A price here would charge the same call to this gateway's
+    # budget too, halving the effective cap (LIMITS L-112).
+    monkeypatch.setenv("BACKENDS", _backends_json(price_in, price_out))
+    monkeypatch.setenv("GATEWAY_KEYS", json.dumps({"k": {"name": "n", "rpm": 1, "daily_inr": 1}}))
+    with pytest.raises(ValueError, match="cloud.*priced 0"):
+        load_settings()
+
+
+def test_a_tokengate_backend_priced_zero_loads(monkeypatch):
+    monkeypatch.setenv("BACKENDS", _backends_json(0, 0))
+    monkeypatch.setenv("GATEWAY_KEYS", json.dumps({"k": {"name": "n", "rpm": 1, "daily_inr": 1}}))
+    assert load_settings().backends[0].tokengate is True

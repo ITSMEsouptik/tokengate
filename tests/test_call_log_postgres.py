@@ -111,6 +111,13 @@ def _row():
     return to_row(datetime.now(UTC), line)
 
 
+async def _distinct_rows(conn):
+    """Rows present, counting a row written twice once. A retry after the server committed but
+    before the client heard (pg_terminate_backend is asynchronous) writes the batch again:
+    spend is over-counted, never lost (LIMITS L-116). Each _row() has its own ts."""
+    return await conn.fetchval("SELECT count(DISTINCT ts) FROM call_log")
+
+
 async def _drop_every_other_connection(conn):
     # What a serverless Postgres does when it suspends an idle compute (Neon: after 5 minutes).
     await conn.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
@@ -122,7 +129,7 @@ async def test_a_write_after_the_server_dropped_the_connections_still_lands(db):
     await writer.write([_row()])
     await _drop_every_other_connection(db)
     await writer.write([_row()])
-    assert await db.fetchval("SELECT count(*) FROM call_log") == 2
+    assert await _distinct_rows(db) == 2
     await writer.close()
 
 
@@ -155,7 +162,7 @@ async def test_a_write_still_lands_when_both_pool_connections_were_dropped(db):
     await asyncio.gather(writer.write([_row()]), writer.write([_row()]))
     await _drop_every_other_connection(db)
     await writer.write([_row()])
-    assert await db.fetchval("SELECT count(*) FROM call_log") == 3
+    assert await _distinct_rows(db) == 3
     await writer.close()
 
 
@@ -207,6 +214,6 @@ async def test_a_write_still_lands_when_the_connections_went_silent(db):
     await asyncio.gather(writer.write([_row()]), writer.write([_row()]))  # two live connections
     proxy.go_silent()
     await asyncio.wait_for(writer.write([_row()]), timeout=10)
-    assert await db.fetchval("SELECT count(*) FROM call_log") == 3
+    assert await _distinct_rows(db) == 3
     await writer.close()
     await proxy.stop()

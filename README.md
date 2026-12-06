@@ -48,6 +48,7 @@ flowchart LR
 | `DATABASE_URL` | Postgres for the call log (see [Call log](#call-log-postgres)). Unset: no table, stdout only. Holds a password: keep it in `.env`; it is never printed |
 | `CALL_LOG_QUEUE` | Lines waiting for the database before new ones are dropped (default 1000) |
 | `METRICS_ENABLED` | `true` (default) or `false`. `/metrics` has no authentication, so set `false` for a gateway on a public URL: it would otherwise show every key's name, spend and token counts. Anything but `true` or `false` stops the start |
+| `DOCS_ENABLED` | `true` (default) or `false`. `/docs`, `/redoc` and `/openapi.json` need no key; set `false` for a gateway on a public URL. Same strict parsing as `METRICS_ENABLED` |
 
 The service refuses to start if `BACKENDS` or `GATEWAY_KEYS` is missing, or if the routes don't fit the backends: a route names an unknown backend, lists one twice or is empty, `DEFAULT_ROUTE` is not a route, a `kind` or `TG_MODE` is not one of its values, backend names repeat, or `TG_MODE` is `hosted-only` with no hosted backend.
 
@@ -188,7 +189,7 @@ To run the cloud side on Google Cloud Run (scale to zero, one instance, hosted-o
 GCP_PROJECT=<project> DATABASE_URL_FILE=~/neon.url deploy/cloud-run.sh
 ```
 
-The script builds the image from a clean copy of `HEAD`, keeps the provider key, the database URL and the PC's gateway key in Secret Manager (read from files, never printed), switches `/metrics` off (`METRICS_ENABLED=false`) because the URL is public, and prints the service URL. The PC's key at the cloud is made once into `~/.tokengate-cloud-key` with a small daily cap; raise `CLOUD_KEY_DAILY_INR` for real use. Then check the chain against the deployed gateway, reading the cloud's own log with `gcloud`:
+The script builds the image from a clean copy of `HEAD`, keeps the provider key, the database URL and the PC's gateway key in Secret Manager (read from files, never printed), switches `/metrics` and the API docs off (`METRICS_ENABLED=false`, `DOCS_ENABLED=false`) because the URL is public, and prints the service URL. The PC's key at the cloud is made once into `~/.tokengate-cloud-key` with a small daily cap; raise `CLOUD_KEY_DAILY_INR` for real use. Then check the chain against the deployed gateway, reading the cloud's own log with `gcloud`:
 
 ```bash
 CLOUD_GATEWAY_KEY=$(cat ~/.tokengate-cloud-key) python -m scripts.gate.chain \
