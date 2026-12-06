@@ -8,7 +8,7 @@ first token of the answer itself. The first call loads the model and is reported
 separately as the cold start. Each stream is closed as soon as the answer starts.
 
 Needs Ollama running with the model pulled:
-    python -m scripts.gate.ttft [--n 20] [--model qwen3-vl:8b]
+    python -m scripts.gate.ttft [--n 20] [--model qwen3-vl:8b-instruct]
 """
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def one_call(client: httpx.Client) -> tuple[float | None, float | None]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=20)
-    ap.add_argument("--model", default="qwen3-vl:8b")
+    ap.add_argument("--model", default="qwen3-vl:8b-instruct")
     args = ap.parse_args()
     backend = {"name": "ollama", "kind": "local", "base_url": OLLAMA, "model": args.model, "timeout_s": 120,
                "first_token_timeout_s": 120}
