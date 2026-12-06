@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import httpx
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport
 
@@ -140,3 +141,10 @@ async def make_client():
         await client.aclose()
         await ctx.__aexit__(None, None, None)
         await upstream.aclose()
+
+@pytest.fixture(autouse=True)
+def _short_restore_wait(monkeypatch):
+    """A call that needs a hosted backend waits for the budget restore; tests with a
+    database that never answers would wait the full production limit for nothing."""
+    import app.main as main_module
+    monkeypatch.setattr(main_module, "RESTORE_WAIT_S", 0.05)

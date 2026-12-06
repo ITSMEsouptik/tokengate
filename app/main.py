@@ -33,6 +33,9 @@ CAP_FIELDS = ("max_tokens", "max_completion_tokens")
 ROUTE_CHOICES = {"auto": KINDS, "local": ("local",), "hosted": ("hosted",)}
 # Seconds between attempts to rebuild the budget from the call log while the database is down.
 RESTORE_RETRY_S = 5.0
+# A call that needs a hosted backend, arriving while the budget is still being restored (the first
+# call after a scale-to-zero cold start), waits this long for it before being refused.
+RESTORE_WAIT_S = 20.0
 # /readyz probes each local backend with GET <base_url>/models; it must answer within this.
 PROBE_TIMEOUT_S = 2.0
 logger = logging.getLogger("tokengate")
@@ -325,6 +328,21 @@ def create_app(
                        f"INR {left:.4f} left today")
         return 429, {"error": {"type": "budget_exhausted", "message": message}}, {}
 
+    async def await_restore(chain: list) -> None:
+        """Give a call that needs a hosted backend time for the budget restore to finish.
+
+        The first call after a scale-to-zero cold start arrives while the restore is still
+        reading the call log (a woken database takes seconds). Refusing it at once made every
+        first call after a quiet period a 429. A free local backend needs no budget, so a
+        local-only chain doesn't wait. Past the limit the fail-closed refusal stands.
+        """
+        if budget_restored.is_set() or not any(b.kind == "hosted" for b in chain):
+            return
+        try:
+            await asyncio.wait_for(budget_restored.wait(), RESTORE_WAIT_S)
+        except TimeoutError:
+            pass
+
     def afford(policy: KeyPolicy, chain: list, worst: tuple[int, int]):
         """Keep the backends whose worst case fits the budget left, and the hold to take.
 
@@ -374,6 +392,7 @@ def create_app(
         refusal, payload, worst = admit(policy, payload, log)
         if refusal:
             return refusal
+        await await_restore(chain)
         chain, skipped, reserved = afford(policy, chain, worst)
         log.budget_skipped = skipped or None
         # Hold the worst case before calling the backend, with no await in between,
@@ -437,6 +456,7 @@ def create_app(
         if refusal is None:
             refusal, payload, worst = admit(policy, payload, log)
         if refusal is None:
+            await await_restore(chain)
             chain, skipped, reserved = afford(policy, chain, worst)
             log.budget_skipped = skipped or None
             if not chain or not budget.try_reserve(policy.name, reserved, policy.daily_inr):
