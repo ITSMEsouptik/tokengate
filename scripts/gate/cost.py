@@ -25,7 +25,8 @@ from scripts.gate.servers import gateway
 KEY = "gate-cost-key"
 GW = 18360
 MODEL = "claude-haiku-5-5"
-PRICE_IN, PRICE_OUT = 90.0, 450.0  # INR per million tokens: placeholders (L-088); the gate compares tokens
+# INR per million tokens: Haiku 5.5 list $0.10 / $0.50 at 96 INR per USD. The gate compares tokens.
+PRICE_IN, PRICE_OUT = 9.6, 48.0
 
 
 def main() -> int:
