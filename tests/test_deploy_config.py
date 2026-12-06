@@ -56,3 +56,10 @@ def test_compose_publishes_ports_on_loopback_only():
     published = [p for svc in compose["services"].values() for p in svc.get("ports", [])]
     assert published, "expected the gateway and Prometheus to publish ports"
     assert all(str(p).startswith("127.0.0.1:") for p in published), published
+
+
+def test_the_cloud_run_script_switches_metrics_off():
+    # The Cloud Run URL is public and /metrics has no authentication (0044): the script must
+    # set METRICS_ENABLED=false, and a script can't be unit tested, so pin the line.
+    script = (DEPLOY_ENV.parent / "cloud-run.sh").read_text()
+    assert '"METRICS_ENABLED": "false"' in script and '"TG_MODE": "hosted-only"' in script
