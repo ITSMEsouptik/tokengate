@@ -33,9 +33,14 @@ def _wait(url: str, proc: subprocess.Popen, timeout_s: float = 20) -> None:
     raise RuntimeError(f"{url} not up after {timeout_s} s")
 
 
-# Settings that would point a throwaway gateway at a real service. Not inherited from the
-# shell: a script that wants one passes it explicitly.
-NOT_INHERITED = ("DATABASE_URL",)
+# Every setting the gateway reads (app/config.py; a test keeps this list in step). A shell or
+# .env that sets one would change what a gate script measures, and DATABASE_URL would point a
+# throwaway gateway at a real database. Not inherited: a script that wants one passes it.
+NOT_INHERITED = (
+    "BACKENDS", "GATEWAY_KEYS", "DEMO_KEY_NAME", "DEMO_IP_RPM", "MAX_PROMPT_CHARS", "TRUSTED_PROXY_HOPS",
+    "DEFAULT_MAX_TOKENS", "ROUTES", "DEFAULT_ROUTE", "TG_MODE", "DATABASE_URL", "CALL_LOG_QUEUE",
+    "METRICS_ENABLED", "DOCS_ENABLED",
+)
 
 
 def child_env(env: dict) -> dict:
