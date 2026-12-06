@@ -194,3 +194,53 @@ def test_gate_gateways_do_not_inherit_a_database_from_the_shell(monkeypatch):
     assert child_env({})["ANTHROPIC_API_KEY"] == "kept"
     # A script that really wants one passes it explicitly.
     assert child_env({"DATABASE_URL": "postgresql://on-purpose"})["DATABASE_URL"] == "postgresql://on-purpose"
+
+
+def test_a_gate_gateway_really_starts_without_the_shells_database(tmp_path, monkeypatch):
+    # End to end through process(): with an unreachable DATABASE_URL in the shell, the
+    # budget would never be restored and /readyz would say so.
+    from scripts.gate.servers import fake_backend, gateway
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@127.0.0.1:9/none")
+    provider = {"name": "provider", "kind": "hosted", "base_url": "http://127.0.0.1:18353/v1", "model": "fake",
+                "price_in_inr_per_mtok": 1, "price_out_inr_per_mtok": 1}
+    with fake_backend(18353, 10, tmp_path), gateway(18354, [provider], {"k": {"name": "n", "rpm": 10, "daily_inr": 5}},
+                                                     tmp_path):
+        import httpx
+        ready = httpx.get("http://127.0.0.1:18354/readyz", timeout=10).json()
+    assert ready["budget_restored"] is True
+
+
+def _run_deployed_with_log_filter(tmp_path, monkeypatch, capsys, jq, max_calls="12"):
+    """Deployed mode against a local cloud, reading its log through `python -c` so a test can forge it."""
+    from scripts.gate import chain
+    from scripts.gate.servers import fake_backend, gateway
+
+    cloud, fake = 18351, 18352
+    provider = {"name": "provider", "kind": "hosted", "base_url": f"http://127.0.0.1:{fake}/v1", "model": "fake",
+                "price_in_inr_per_mtok": 1_000_000, "price_out_inr_per_mtok": 1_000_000}
+    keys = {"cloud-key": {"name": "pc", "rpm": 1000, "daily_inr": 60}}
+    monkeypatch.setenv("CLOUD_GATEWAY_KEY", "cloud-key")
+    script = tmp_path / "log.py"
+    script.write_text("import json, sys\nlines=[json.loads(l) for l in open(sys.argv[1]) if l.startswith('{')]\n"
+                      + jq + "\nfor e in lines: print(json.dumps(e))\n")
+    with fake_backend(fake, 10, tmp_path), gateway(cloud, [provider], keys, tmp_path, TG_MODE="hosted-only"):
+        code = chain.main(["--cloud-url", f"http://127.0.0.1:{cloud}/v1", "--max-calls", max_calls,
+                           "--cloud-log-cmd", f"{sys.executable} {script} {tmp_path}/gateway-{cloud}.log"])
+    return code, capsys.readouterr().out
+
+
+def test_deployed_mode_fails_when_the_cloud_log_shows_a_provider_attempt_after_a_refusal(tmp_path, monkeypatch, capsys):
+    forge = ("for e in lines:\n    if e.get('status') == 429:\n"
+             "        e['attempts'] = [{'backend': 'provider', 'outcome': 'ok'}]")
+    code, out = _run_deployed_with_log_filter(tmp_path, monkeypatch, capsys, forge)
+    assert code == 1
+    assert "FAIL  0 provider attempts at the cloud once its budget refused" in out
+
+
+def test_deployed_mode_has_no_evidence_when_the_first_refusal_is_the_last_call(tmp_path, monkeypatch, capsys):
+    # 3 calls fit the cloud budget (15 each of 60), the 4th is the first refusal: with
+    # --max-calls 4 there is no later call to show "no provider attempt after it".
+    code, out = _run_deployed_with_log_filter(tmp_path, monkeypatch, capsys, "pass", max_calls="4")
+    assert code == 1
+    assert "FAIL  0 provider attempts at the cloud once its budget refused" in out
