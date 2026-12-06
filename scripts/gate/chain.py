@@ -95,7 +95,7 @@ def run_deployed(url: str, key_env: str, log_cmd: str, max_calls: int, model: st
     by_id = {e.get("request_id"): e for e in log}
     first = by_id.get("chain-1", {})
     refused = [i for i, r in enumerate(results, 1) if r.status_code != 200]
-    after = [by_id.get(f"chain-{i}", {}) for i in range(refused[0] + 1, len(results) + 1)] if refused else []
+    after = [by_id.get(f"chain-{i}", {}) for i in range(refused[0], len(results) + 1)] if refused else []
     checks = {
         "a plain call succeeds through the chain": results[0].status_code == 200,
         "a streamed call succeeds through the chain": (

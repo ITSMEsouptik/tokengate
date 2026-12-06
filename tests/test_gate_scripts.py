@@ -238,12 +238,22 @@ def test_deployed_mode_fails_when_the_cloud_log_shows_a_provider_attempt_after_a
     assert "FAIL  0 provider attempts at the cloud once its budget refused" in out
 
 
-def test_deployed_mode_has_no_evidence_when_the_first_refusal_is_the_last_call(tmp_path, monkeypatch, capsys):
-    # 3 calls fit the cloud budget (15 each of 60), the 4th is the first refusal: with
-    # --max-calls 4 there is no later call to show "no provider attempt after it".
-    code, out = _run_deployed_with_log_filter(tmp_path, monkeypatch, capsys, "pass", max_calls="4")
+def test_deployed_mode_examines_the_first_refusals_own_log_line(tmp_path, monkeypatch, capsys):
+    # 3 calls fit the cloud budget (15 each of 60), the 4th is the first refusal. With
+    # --max-calls 4 it is also the last call: its own log line is then the evidence, and a
+    # provider attempt on that line alone must fail the check.
+    forge = ("for e in lines:\n    if e.get('request_id') == 'chain-4':\n"
+             "        e['attempts'] = [{'backend': 'provider', 'outcome': 'ok'}]")
+    code, out = _run_deployed_with_log_filter(tmp_path, monkeypatch, capsys, forge, max_calls="4")
     assert code == 1
     assert "FAIL  0 provider attempts at the cloud once its budget refused" in out
+
+
+def test_deployed_mode_passes_when_the_only_refusal_is_the_last_call_and_its_line_is_clean(
+        tmp_path, monkeypatch, capsys):
+    code, out = _run_deployed_with_log_filter(tmp_path, monkeypatch, capsys, "pass", max_calls="4")
+    assert code == 0, out
+
 
 
 def test_gate_gateways_ignore_every_gateway_setting_in_the_shell(monkeypatch):
