@@ -174,7 +174,7 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
         if "kind" not in item:
             # No default: a forgotten kind would silently treat a local model as hosted.
             raise ValueError(f"backend {item.get('name')}: kind is required (one of {KINDS})")
-        out.append(
+        backend = (
             BackendConfig(
                 name=item["name"],
                 base_url=item["base_url"].rstrip("/"),
@@ -194,6 +194,12 @@ def _parse_backends(raw: str) -> list[BackendConfig]:
                 **_parse_prices(item),
             )
         )
+        if backend.tokengate and (backend.price_in_inr_per_mtok or backend.price_out_inr_per_mtok):
+            # The upstream gateway does the charging; pricing the hop here would charge the
+            # same call to this gateway's budget as well and halve the effective cap.
+            raise ValueError(f"backend {backend.name}: a tokengate backend must be priced 0 "
+                             "(the upstream gateway charges the call)")
+        out.append(backend)
     return out
 
 
