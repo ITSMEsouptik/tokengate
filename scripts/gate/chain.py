@@ -139,7 +139,8 @@ def main(argv: list[str] | None = None) -> int:
                 streamed.status_code == 200 and "data: [DONE]" in streamed.text)
             results = [call(client, 3 + i) for i in range(4)]
             served = httpx.get(f"http://127.0.0.1:{FAKE}/calls").json()["n"]
-            later = [call(client, 10 + i) for i in range(3)]
+            # Streamed: a refusal must reach a streaming caller too, which needs the 429 body read first.
+            later = [call(client, 10 + i, stream=True) for i in range(3)]
             served_after = httpx.get(f"http://127.0.0.1:{FAKE}/calls").json()["n"]
         cloud_log = [json.loads(line) for line in (d / f"gateway-{CLOUD}.log").read_text().splitlines()
                      if line.startswith("{")]
