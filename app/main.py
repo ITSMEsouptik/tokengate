@@ -541,9 +541,10 @@ def create_app(
                 "budget_restored": budget_restored.is_set(), "backends": backends}
         return JSONResponse(body, status_code=200 if ready else 503)
 
-    @app.get("/metrics")
-    async def prom_metrics():
-        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+    if settings.metrics_enabled:
+        @app.get("/metrics")
+        async def prom_metrics():
+            return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     async def logged(
         request: Request, handler: Callable[[Request, RequestLog], Awaitable[Response]]

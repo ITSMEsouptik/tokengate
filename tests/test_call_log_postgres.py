@@ -91,7 +91,9 @@ async def test_the_budget_survives_a_restart(db):
     from tests.test_budget_restore import Gateway
 
     async with Gateway(PostgresWriter(URL), {"a": 200}, daily_inr=20) as gw:
-        await gw.restored()
+        # 10 s, not the helper's 2: a first connection to a remote database (TLS, a cold
+        # serverless compute) took 3.3 s from a PC to Neon in Sydney.
+        await asyncio.wait_for(gw.app.state.budget_restored.wait(), timeout=10)
         assert [(await gw.post(max_tokens=5)).status_code for _ in range(2)] == [200, 200]
     async with Gateway(PostgresWriter(URL), {"a": 200}, daily_inr=20) as gw:
         await asyncio.wait_for(gw.app.state.budget_restored.wait(), timeout=10)
