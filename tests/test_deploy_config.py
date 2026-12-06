@@ -45,3 +45,14 @@ def test_deployed_local_model_does_not_reason(deployed):
     local = next(b for b in deployed.backends if b.kind == "local")
     # A reasoning variant would spend small max_tokens budgets on reasoning (L-105).
     assert local.model.endswith("-instruct"), local.model
+
+
+def test_compose_publishes_ports_on_loopback_only():
+    # Brain and Lattice run on this PC; nothing else on the network may reach the gateway,
+    # its metrics or Prometheus. `8080:8080` would publish on every interface.
+    import yaml
+
+    compose = yaml.safe_load((DEPLOY_ENV.parent.parent / "docker-compose.yml").read_text())
+    published = [p for svc in compose["services"].values() for p in svc.get("ports", [])]
+    assert published, "expected the gateway and Prometheus to publish ports"
+    assert all(str(p).startswith("127.0.0.1:") for p in published), published

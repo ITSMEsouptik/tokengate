@@ -103,3 +103,14 @@ def test_queue_wait_without_max_in_flight_refuses_to_start(monkeypatch):
     # Waiting needs a limit to wait for; alone it would silently do nothing.
     with pytest.raises(ValueError, match="queue_wait_s"):
         _load(monkeypatch, {"queue_wait_s": 5})
+
+
+async def test_three_calls_for_one_slot_all_get_served_in_turn(make_client):
+    # The loser of a wake-up race must wait again, not be skipped (the re-check loops in
+    # wait_for_slot and in the router's re-admit). Two callers can't show this: with
+    # three, one of the woken waiters always loses the race for the freed slot.
+    client, fake = await make_client({"a": 200}, delay_s=0.1,
+                                      options={"a": {"max_in_flight": 1, "queue_wait_s": 5}})
+    responses = await asyncio.gather(post(client), post(client), post(client))
+    assert [r.status_code for r in responses] == [200, 200, 200]
+    assert fake.calls == ["a.test"] * 3
