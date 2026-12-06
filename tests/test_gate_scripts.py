@@ -81,3 +81,71 @@ def test_chain_through_gate_passes():
                        timeout=90)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "GATE chain-through (mechanics, both gateways local): PASS" in r.stdout
+
+
+def _deployed_chain(tmp_path, monkeypatch, capsys, tag_logged=True):
+    """Run the deployed-mode chain check against a 'cloud' that is really a local gateway.
+
+    The cloud's log is read with `cat`, the way the real run reads it over ssh."""
+    from scripts.gate import chain
+    from scripts.gate.servers import fake_backend, gateway
+
+    cloud, fake = 18351, 18352
+    provider = {"name": "provider", "kind": "hosted", "base_url": f"http://127.0.0.1:{fake}/v1", "model": "fake",
+                "price_in_inr_per_mtok": 1_000_000, "price_out_inr_per_mtok": 1_000_000}
+    keys = {"cloud-key": {"name": "pc", "rpm": 1000, "daily_inr": 60}}
+    monkeypatch.setenv("CLOUD_GATEWAY_KEY", "cloud-key")
+    with fake_backend(fake, 10, tmp_path), gateway(cloud, [provider], keys, tmp_path, TG_MODE="hosted-only"):
+        code = chain.main(["--cloud-url", f"http://127.0.0.1:{cloud}/v1",
+                           "--cloud-log-cmd", f"cat {tmp_path}/gateway-{cloud}.log"])
+    return code, capsys.readouterr().out
+
+
+def test_chain_through_deployed_mode_passes_against_a_cloud_gateway(tmp_path, monkeypatch, capsys):
+    code, out = _deployed_chain(tmp_path, monkeypatch, capsys)
+    assert code == 0, out
+    assert "GATE chain-through (deployed cloud gateway): PASS" in out
+
+
+def test_chain_through_deployed_mode_fails_when_the_cloud_log_is_unreadable(tmp_path, monkeypatch, capsys):
+    from scripts.gate import chain
+    from scripts.gate.servers import fake_backend, gateway
+
+    cloud, fake = 18351, 18352
+    provider = {"name": "provider", "kind": "hosted", "base_url": f"http://127.0.0.1:{fake}/v1", "model": "fake",
+                "price_in_inr_per_mtok": 1_000_000, "price_out_inr_per_mtok": 1_000_000}
+    monkeypatch.setenv("CLOUD_GATEWAY_KEY", "cloud-key")
+    with fake_backend(fake, 10, tmp_path), gateway(
+            cloud, [provider], {"cloud-key": {"name": "pc", "rpm": 1000, "daily_inr": 60}}, tmp_path,
+            TG_MODE="hosted-only"):
+        code = chain.main(["--cloud-url", f"http://127.0.0.1:{cloud}/v1", "--cloud-log-cmd", "echo nothing"])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "FAIL  tag, trace ID and request ID arrive in the cloud log" in out
+
+
+def test_chain_through_deployed_mode_needs_a_key_and_a_log_command(monkeypatch, capsys):
+    from scripts.gate import chain
+
+    monkeypatch.delenv("CLOUD_GATEWAY_KEY", raising=False)
+    assert chain.main(["--cloud-url", "http://x/v1", "--cloud-log-cmd", "true"]) == 2
+    with pytest.raises(SystemExit):
+        chain.main(["--cloud-url", "http://x/v1"])
+
+
+def test_chain_through_deployed_mode_does_not_mistake_a_rate_limit_for_the_budget(tmp_path, monkeypatch, capsys):
+    from scripts.gate import chain
+    from scripts.gate.servers import fake_backend, gateway
+
+    cloud, fake = 18351, 18352
+    provider = {"name": "provider", "kind": "hosted", "base_url": f"http://127.0.0.1:{fake}/v1", "model": "fake",
+                "price_in_inr_per_mtok": 1_000_000, "price_out_inr_per_mtok": 1_000_000}
+    # Plenty of budget but only 3 calls a minute: the cloud's refusals are rate limits, not the budget.
+    keys = {"cloud-key": {"name": "pc", "rpm": 3, "daily_inr": 10_000}}
+    monkeypatch.setenv("CLOUD_GATEWAY_KEY", "cloud-key")
+    with fake_backend(fake, 10, tmp_path), gateway(cloud, [provider], keys, tmp_path, TG_MODE="hosted-only"):
+        code = chain.main(["--cloud-url", f"http://127.0.0.1:{cloud}/v1", "--max-calls", "6",
+                           "--cloud-log-cmd", f"cat {tmp_path}/gateway-{cloud}.log"])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "FAIL  past the cloud budget the caller gets its 429 budget_exhausted" in out
