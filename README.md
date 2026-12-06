@@ -181,6 +181,17 @@ The PC gateway can use the cloud gateway as its hosted backend, so provider keys
 - **The cloud's budget refusals pass through:** they reach the caller as `429 budget_exhausted`.
 - **Tested here:** `python -m scripts.gate.chain` runs both gateways on one machine; CI runs it on every push.
 
+To run the cloud side on a VM: the same Compose file, with `TG_MODE=hosted-only` added to the VM's `.env` (it drops the local backend from every route), a `GATEWAY_KEYS` entry for the PC with a small `daily_inr`, and the ports left bound to `127.0.0.1`. Reach it from the PC through an SSH tunnel, then check the chain against the deployed gateway, reading the cloud's own log over SSH:
+
+```bash
+ssh -N -L 18080:127.0.0.1:8080 <vm> &
+CLOUD_GATEWAY_KEY=<the PC's key at the cloud> python -m scripts.gate.chain \
+  --cloud-url http://127.0.0.1:18080/v1 \
+  --cloud-log-cmd "ssh <vm> 'cd tokengate && docker compose logs --no-log-prefix gateway'"
+```
+
+The script sends plain and streamed calls until the cloud's budget refuses three, then checks that the tag and trace ID reached the cloud's log and that the cloud made no provider attempt after its first refusal. This deployed mode is tested here against a local gateway standing in for the cloud; it has not yet run against a real VM.
+
 ## Run as a service (Docker Compose)
 
 `docker-compose.yml` runs the gateway, Postgres for the call log and Prometheus, each with `restart: unless-stopped`. Ollama stays on the host and is reached at `host.docker.internal`.
