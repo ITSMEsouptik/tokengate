@@ -117,14 +117,20 @@ class PostgresWriter:
         """Run `operation(pool)`. A connection the server or the network dropped (a
         suspended serverless compute, an idle NAT) shows up as different errors depending
         on timing, even asyncpg's InternalClientError, or as silence that `command_timeout`
-        ends. asyncpg's pool discards the failed connection itself, so any failure gets one
-        retry; a real fault (a bad row) fails again and is reported as before.
+        ends. Any failure gets one retry on a fresh pool; a real fault (a bad row) fails
+        again and is reported as before.
 
         Retry cost: if the server committed a batch and the connection died before the
         answer, the retry writes it twice: spend is over-counted, never lost (LIMITS)."""
         try:
             return await operation(await self._connect())
         except Exception:
+            # The retry gets a whole new pool: with two stale connections in the old one,
+            # the retry could land on the second before the driver had noticed it was dead
+            # (CI failed once on exactly that race).
+            pool, self.pool = self.pool, None
+            if pool is not None:
+                pool.terminate()
             return await operation(await self._connect())
 
     async def write(self, rows: list[tuple]) -> None:
