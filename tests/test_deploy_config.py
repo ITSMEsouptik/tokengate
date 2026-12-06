@@ -63,3 +63,13 @@ def test_the_cloud_run_script_switches_metrics_off():
     # set METRICS_ENABLED=false, and a script can't be unit tested, so pin the line.
     script = (DEPLOY_ENV.parent / "cloud-run.sh").read_text()
     assert '"METRICS_ENABLED": "false"' in script and '"TG_MODE": "hosted-only"' in script
+
+
+def test_the_deployed_claude_prices_follow_haiku_5_5_list_price(deployed):
+    # Haiku 5.5 lists at $0.10 / $0.50 per million tokens (prompts up to 100K). The placeholders
+    # used before were $1 / $5 (Haiku 4.5's), ten times too high (L-088). INR per USD was
+    # about 95 to 97 when these were set: 9 to 10.5 in, five times that out leaves room for a
+    # rate change and still catches a 10x error.
+    claude = next(b for b in deployed.backends if b.name == "claude")
+    assert 9.0 <= claude.price_in_inr_per_mtok <= 10.5, claude.price_in_inr_per_mtok
+    assert claude.price_out_inr_per_mtok == pytest.approx(5 * claude.price_in_inr_per_mtok)
