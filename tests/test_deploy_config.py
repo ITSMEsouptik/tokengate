@@ -74,3 +74,9 @@ def test_the_deployed_claude_prices_follow_haiku_5_5_list_price(deployed):
     claude = next(b for b in deployed.backends if b.name == "claude")
     assert 9.0 <= claude.price_in_inr_per_mtok <= 10.5, claude.price_in_inr_per_mtok
     assert claude.price_out_inr_per_mtok == pytest.approx(5 * claude.price_in_inr_per_mtok)
+
+
+def test_the_cloud_run_script_reads_its_secrets_from_the_tokengate_folder():
+    # Secrets (database URL, the PC's cloud key) live outside every repo, in one private folder.
+    script = (DEPLOY_ENV.parent / "cloud-run.sh").read_text()
+    assert "$HOME/.tokengate/neon.url" in script and "$HOME/.tokengate/cloud-key" in script
