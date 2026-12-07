@@ -186,13 +186,13 @@ The PC gateway can use the cloud gateway as its hosted backend, so provider keys
 To run the cloud side on Google Cloud Run (scale to zero, one instance, hosted-only), with a serverless Postgres such as Neon for the call log:
 
 ```bash
-GCP_PROJECT=<project> DATABASE_URL_FILE=~/neon.url deploy/cloud-run.sh
+GCP_PROJECT=<project> DATABASE_URL_FILE=~/.tokengate/neon.url deploy/cloud-run.sh
 ```
 
-The script builds the image from a clean copy of `HEAD`, keeps the provider key, the database URL and the PC's gateway key in Secret Manager (read from files, never printed), switches `/metrics` and the API docs off (`METRICS_ENABLED=false`, `DOCS_ENABLED=false`) because the URL is public, and prints the service URL. The PC's key at the cloud is made once into `~/.tokengate-cloud-key` with a small daily cap; raise `CLOUD_KEY_DAILY_INR` for real use. Then check the chain against the deployed gateway, reading the cloud's own log with `gcloud`:
+The script builds the image from a clean copy of `HEAD`, keeps the provider key, the database URL and the PC's gateway key in Secret Manager (read from files, never printed), switches `/metrics` and the API docs off (`METRICS_ENABLED=false`, `DOCS_ENABLED=false`) because the URL is public, and prints the service URL. The PC's key at the cloud is made once into `~/.tokengate/cloud-key` with a small daily cap; raise `CLOUD_KEY_DAILY_INR` for real use. Then check the chain against the deployed gateway, reading the cloud's own log with `gcloud`:
 
 ```bash
-CLOUD_GATEWAY_KEY=$(cat ~/.tokengate-cloud-key) python -m scripts.gate.chain \
+CLOUD_GATEWAY_KEY=$(cat ~/.tokengate/cloud-key) python -m scripts.gate.chain \
   --cloud-url <service URL>/v1 --cloud-model hosted \
   --cloud-log-cmd "gcloud logging read 'resource.type=cloud_run_revision AND jsonPayload.event=request' --project <project> --freshness=1h --limit=200 --format=json"
 ```

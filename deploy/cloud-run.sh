@@ -19,8 +19,8 @@ set -euo pipefail
 REGION="${REGION:-asia-south1}"
 SERVICE="${SERVICE:-tokengate-cloud}"
 REPO="${REPO:-tokengate}"
-DATABASE_URL_FILE="${DATABASE_URL_FILE:-$HOME/neon.url}"
-CLOUD_KEY_FILE="${CLOUD_KEY_FILE:-$HOME/.tokengate-cloud-key}"   # the key the PC uses at the cloud
+DATABASE_URL_FILE="${DATABASE_URL_FILE:-$HOME/.tokengate/neon.url}"
+CLOUD_KEY_FILE="${CLOUD_KEY_FILE:-$HOME/.tokengate/cloud-key}"   # the key the PC uses at the cloud
 CLOUD_KEY_DAILY_INR="${CLOUD_KEY_DAILY_INR:-0.03}"               # small on purpose: raise it for real use
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="$REGION-docker.pkg.dev/$GCP_PROJECT/$REPO/gateway:$(git -C "$ROOT" rev-parse --short HEAD)"
