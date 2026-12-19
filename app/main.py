@@ -22,7 +22,7 @@ from . import metrics
 from .breaker import BackendHealth
 from .calllog import CallLog, PostgresWriter, Writer
 from .config import KINDS, BackendConfig, KeyPolicy, Settings, load_settings
-from .limits import DailyBudget, SlidingWindowLimiter
+from .limits import DailyBudget, MonthlyBudget, Reservation, SlidingWindowLimiter, reserve_hosted
 from .requestlog import RequestLog, Sink, request_id, stdout_sink, trace_id, valid_tag
 from .router import Router, RouteResult
 from .streaming import RelaySession, token_count
@@ -172,6 +172,10 @@ def create_app(
     key_limiter = SlidingWindowLimiter()
     ip_limiter = SlidingWindowLimiter()
     budget = DailyBudget()
+    monthly = MonthlyBudget(settings.monthly_inr)  # shared by every key, hosted spend only
+    if monthly.enabled and call_log_writer is not None and not hasattr(call_log_writer, "hosted_spend_since"):
+        # No unfiltered fallback: summing every key's spend would count priced local calls.
+        raise TypeError("MONTHLY_INR needs a call log writer with hosted_spend_since()")
     backend_of = {b.name: b for b in settings.backends}
     chains = settings.chains()  # route name -> backends, TG_MODE already applied
     configured = settings.chains(apply_mode=False)  # as written in ROUTES, for telling errors apart
@@ -205,6 +209,8 @@ def create_app(
     app = FastAPI(title="TokenGate", version="0.2.0", lifespan=lifespan, **docs)
     app.state.call_log = call_log
     app.state.budget_restored = budget_restored
+    app.state.daily_budget = budget
+    app.state.monthly_budget = monthly
 
     async def restore_budget() -> None:
         """Add each key's spend so far today (UTC), read from the call log, to the budget.
@@ -217,6 +223,10 @@ def create_app(
             since = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
             try:
                 spent = await call_log_writer.spent_today(since)
+                month = 0.0
+                if monthly.enabled:
+                    # Same task, same retry: hosted calls wait until both are known.
+                    month = float(await call_log_writer.hosted_spend_since(since.replace(day=1)))
             except Exception:
                 logger.exception("budget restore from the call log failed; retrying")
                 await asyncio.sleep(RESTORE_RETRY_S)
@@ -226,8 +236,10 @@ def create_app(
                 # the new day would take yesterday's spend from today's budget. Ask again.
                 continue
             # Nothing hosted has run in this process yet, so nothing is counted twice.
+            # Filed under the day and month that were asked about, not whatever the clock says now.
             for name, amount in spent.items():
-                budget.add(name, amount)
+                budget.add(name, amount, since.date().isoformat())
+            monthly.add(month, (since.year, since.month))
             budget_restored.set()
             return
 
@@ -319,17 +331,26 @@ def create_app(
         prompt_tokens = (prompt_chars + 3) // 4 + IMAGE_TOKENS * _images(messages)
         return None, payload, (prompt_tokens, max(caps))
 
-    def budget_refusal(policy: KeyPolicy, needed: float, skipped: list[str] | None = None):
-        left = budget.remaining(policy.name, policy.daily_inr)
+    def budget_refusal(policy: KeyPolicy, needed: float, skipped: list[str] | None = None,
+                       scope: str = "daily"):
         if not budget_restored.is_set():
             message = ("Hosted backends are unavailable until today's spend is restored from the call log "
                        "(database not reachable yet); local backends still answer")
             return 429, {"error": {"type": "budget_exhausted", "message": message}}, {}
-        message = f"Daily budget too low: INR {left:.4f} left, this request may cost up to INR {needed:.4f}"
-        if skipped:
-            message = (f"Every affordable backend failed; skipped for the daily budget: {', '.join(skipped)}. "
-                       f"INR {left:.4f} left today")
-        return 429, {"error": {"type": "budget_exhausted", "message": message}}, {}
+        if scope == "monthly":
+            left = monthly.remaining()
+            message = (f"Monthly hosted spend ceiling reached (MONTHLY_INR, shared by all keys): INR {left:.4f} "
+                       f"left this month, this request may cost up to INR {needed:.4f}")
+            if skipped:
+                message = ("Every affordable backend failed; skipped for the monthly hosted spend ceiling "
+                           f"or the daily budget: {', '.join(skipped)}. INR {left:.4f} left this month")
+        else:
+            left = budget.remaining(policy.name, policy.daily_inr)
+            message = f"Daily budget too low: INR {left:.4f} left, this request may cost up to INR {needed:.4f}"
+            if skipped:
+                message = (f"Every affordable backend failed; skipped for the daily budget: {', '.join(skipped)}. "
+                           f"INR {left:.4f} left today")
+        return 429, {"error": {"type": "budget_exhausted", "message": message, "scope": scope}}, {}
 
     async def await_restore(chain: list) -> None:
         """Give a call that needs a hosted backend time for the budget restore to finish.
@@ -351,14 +372,41 @@ def create_app(
 
         Local backends cost INR 0, so an exhausted budget only takes hosted ones out of
         the chain. The hold is the most expensive kept backend: any of them may answer.
+        A hosted backend's worst case must also fit the shared month; local ones never count
+        against it. Returns (kept, skipped, daily hold, monthly hold, scope to name if
+        nothing is kept). The monthly hold is the most expensive kept hosted backend.
         """
-        # Not restored yet: we don't know today's spend, so assume none is left (fail closed).
-        left = budget.remaining(policy.name, policy.daily_inr) if budget_restored.is_set() else 0.0
+        restored = budget_restored.is_set()
+        # Not restored yet: we don't know today's or this month's spend, so assume none is
+        # left (fail closed).
+        left = budget.remaining(policy.name, policy.daily_inr) if restored else 0.0
+        month_left = monthly.remaining() if restored else 0.0
         costs = {b.name: b.cost_inr(*worst) for b in chain}
-        kept = [b for b in chain if costs[b.name] <= left]
-        skipped = [b.name for b in chain if costs[b.name] > left]
+        kept: list[BackendConfig] = []
+        skipped: list[str] = []
+        reasons: list[str] = []
+        for b in chain:
+            cost = costs[b.name]
+            if b.kind == "hosted" and not restored:
+                reasons.append("daily")  # even a free hosted backend waits: nothing is known yet
+            elif cost > left:
+                reasons.append("daily")
+            elif b.kind == "hosted" and cost > month_left:
+                reasons.append("monthly")
+            else:
+                kept.append(b)
+                continue
+            skipped.append(b.name)
         hold = max((costs[b.name] for b in kept), default=min(costs.values(), default=0.0))
-        return kept, skipped, hold
+        month_hold = max((costs[b.name] for b in kept if b.kind == "hosted"), default=0.0)
+        # A backend the day could pay for but the month could not: the ceiling is what
+        # stood in the way, so name it even if other backends were over the day too.
+        scope = "monthly" if "monthly" in reasons else "daily"
+        return kept, skipped, hold, month_hold, scope
+
+    def month_cost(backend: str, cost: float) -> float:
+        """What a call costs the shared month: local backends never count."""
+        return cost if kind_of[backend] == "hosted" else 0.0
 
     def count_tokens(policy: KeyPolicy, backend: str, prompt_t: int, completion_t: int) -> None:
         metrics.TOKENS.labels(policy.name, backend, "prompt").inc(prompt_t)
@@ -396,20 +444,22 @@ def create_app(
         if refusal:
             return refusal
         await await_restore(chain)
-        chain, skipped, reserved = afford(policy, chain, worst)
+        chain, skipped, reserved, month_hold, scope = afford(policy, chain, worst)
         log.budget_skipped = skipped or None
-        # Hold the worst case before calling the backend, with no await in between,
-        # so concurrent requests cannot all pass a check only one of them fits.
-        if not chain or not budget.try_reserve(policy.name, reserved, policy.daily_inr):
-            return budget_refusal(policy, reserved)
+        # Hold the worst case against the key's day and the shared month before calling the
+        # backend, with no await in between, so concurrent requests cannot all pass a check
+        # only one of them fits.
+        hold = reserve_hosted(budget, monthly, policy.name, reserved, policy.daily_inr, month_hold) if chain else scope
+        if not isinstance(hold, Reservation):
+            return budget_refusal(policy, reserved, scope=hold)
 
         started = time.perf_counter()
         try:
             result = await state["router"].chat(payload, chain, log._forward)
         except BaseException:
             # BaseException also covers CancelledError (client went away):
-            # a hold that is never released would shrink the budget for the day.
-            budget.release(policy.name, reserved)
+            # a hold that is never released would shrink the budgets.
+            hold.release()
             raise
         total_ms = round((time.perf_counter() - started) * 1000, 1)
 
@@ -419,19 +469,19 @@ def create_app(
             prompt_t = token_count(usage.get("prompt_tokens"))
             completion_t = token_count(usage.get("completion_tokens"))
             cost = backend_of[result.backend].cost_inr(prompt_t, completion_t)
-            budget.settle(policy.name, reserved, cost)
+            hold.settle(cost, month_cost(result.backend, cost))
             count_tokens(policy, result.backend, prompt_t, completion_t)
             metrics.COST.labels(policy.name, result.backend).inc(cost)
             log.prompt_tokens, log.completion_tokens, log.cost_inr = prompt_t, completion_t, cost
         else:
             # No completion was returned, so nothing is charged.
-            budget.release(policy.name, reserved)
+            hold.release()
             if skipped and result.status_code >= 500:
                 # The affordable backends failed and the rest were over budget: say so,
                 # or the caller would never learn a hosted fallback was held back.
                 record(policy, result)
                 log_route(log, result)
-                return budget_refusal(policy, reserved, skipped)
+                return budget_refusal(policy, reserved, skipped, scope)
 
         record(policy, result)
         log_route(log, result)
@@ -455,18 +505,26 @@ def create_app(
     ) -> Response:
         log.key, log.model, log.stream = policy.name, _requested_model(payload), True
         refusal, chain = pick_chain(payload, route_header, log)
-        reserved, skipped = 0.0, []
+        reserved, skipped, scope = 0.0, [], "daily"
+        hold: Reservation | None = None
         if refusal is None:
             refusal, payload, worst = admit(policy, payload, log)
         if refusal is None:
             await await_restore(chain)
-            chain, skipped, reserved = afford(policy, chain, worst)
+            chain, skipped, reserved, month_hold, scope = afford(policy, chain, worst)
             log.budget_skipped = skipped or None
-            if not chain or not budget.try_reserve(policy.name, reserved, policy.daily_inr):
-                refusal = budget_refusal(policy, reserved)
+            # No await between afford and the hold: both budgets or neither.
+            taken = reserve_hosted(budget, monthly, policy.name, reserved, policy.daily_inr,
+                                   month_hold) if chain else scope
+            if isinstance(taken, Reservation):
+                hold = taken
+            else:
+                refusal = budget_refusal(policy, reserved, scope=taken)
         if refusal:
             status, body, info = refusal
             return JSONResponse(body, status_code=status, headers=_gateway_headers(info))
+        assert hold is not None
+        reservation: Reservation = hold
 
         options = payload.get("stream_options")
         options = options if isinstance(options, dict) else {}
@@ -475,14 +533,14 @@ def create_app(
         try:
             result = await state["router"].open_stream(upstream_payload, chain, log._forward)
         except BaseException:
-            budget.release(policy.name, reserved)  # cancelled or crashed before streaming
+            reservation.release()  # cancelled or crashed before streaming
             raise
         record(policy, result)
         log_route(log, result)
         if result.stream is None:
-            budget.release(policy.name, reserved)  # no backend started, nothing to charge
+            reservation.release()  # no backend started, nothing to charge
             if skipped and result.status_code >= 500:
-                status, body, info = budget_refusal(policy, reserved, skipped)
+                status, body, info = budget_refusal(policy, reserved, skipped, scope)
                 return JSONResponse(body, status_code=status)
             retry = {"Retry-After": str(result.retry_after)} if result.retry_after is not None else None
             return JSONResponse(result.body, status_code=result.status_code, headers=retry)
@@ -493,7 +551,7 @@ def create_app(
         def on_end(outcome: str, prompt_t: int, completion_t: int, estimated: bool) -> None:
             # Runs exactly once however the stream ends: swap the hold for what was used.
             cost = backend_of[backend].cost_inr(prompt_t, completion_t)
-            budget.settle(policy.name, reserved, cost)
+            reservation.settle(cost, month_cost(backend, cost))  # the day and, if hosted, the month
             count_tokens(policy, backend, prompt_t, completion_t)
             metrics.COST.labels(policy.name, backend).inc(cost)
             log.cost_inr = cost

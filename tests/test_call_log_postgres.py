@@ -217,3 +217,27 @@ async def test_a_write_still_lands_when_the_connections_went_silent(db):
     assert await _distinct_rows(db) == 3
     await writer.close()
     await proxy.stop()
+
+
+def _spend_row(ts, route_used, cost):
+    from app.calllog import to_row
+    line = json.dumps({"request_id": "r", "path": "/v1/chat/completions", "stream": False, "key": "k",
+                       "route_used": route_used, "prompt_tokens": 1, "completion_tokens": 1,
+                       "usage_estimated": False, "cost_inr": cost})
+    return to_row(ts, line)
+
+
+async def test_month_spend_counts_only_hosted_calls_this_month(db):
+    # The shared monthly total, rebuilt at startup.
+    from datetime import UTC, datetime, timedelta
+    writer = PostgresWriter(URL)
+    now = datetime.now(UTC)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    await writer.write([
+        _spend_row(now, "hosted", 2.0),
+        _spend_row(now, "local", 3.0),  # a priced local backend: not hosted spend
+        _spend_row(now, "hosted", 4.0),
+        _spend_row(month_start - timedelta(hours=1), "hosted", 7.0),  # last month
+    ])
+    assert await writer.hosted_spend_since(month_start) == 6.0
+    await writer.close()
