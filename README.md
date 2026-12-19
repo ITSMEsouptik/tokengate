@@ -202,7 +202,7 @@ The script sends plain and streamed calls until the cloud's budget refuses three
 
 **On the PC (Compose):** `deploy/tokengate.env` has the PC call Claude directly. To chain through the cloud instead, override three variables in your local `.env` (Compose loads it after `deploy/tokengate.env`, so it wins; nothing is committed): `BACKENDS` with the local backend and a `"tokengate": true` backend pointing at the cloud URL (as in the JSON above, `timeout_s` 90 to cover a cold start and the budget restore), `ROUTES` naming that backend instead of the direct Claude one, and `CLOUD_GATEWAY_KEY`. Then `docker compose up -d gateway`. With the local model down, a call to the `tokengate` route is answered by the cloud (`X-TokenGate-Backend: cloud`, `X-TG-Cost-INR: 0.000000` at the PC) and the same request ID, tag and trace ID are in the cloud's log.
 
-- **One cap for hosted spend:** only the cloud gateway's key limit counts. The PC's per-key daily limits no longer cover hosted calls, because the cloud backend is priced 0 at the PC: one caller can use the whole cloud allowance. Give each caller its own cloud key if that matters.
+- **One cap for hosted spend:** only the cloud gateway's limits count: the PC's key there (`CLOUD_KEY_DAILY_INR`) and the cloud's monthly ceiling (`CLOUD_MONTHLY_INR`, default 1000, set as `MONTHLY_INR`). The PC's per-key daily limits no longer cover hosted calls, because the cloud backend is priced 0 at the PC: one caller can use the whole cloud allowance. Give each caller its own cloud key if that matters.
 
 ## Run as a service (Docker Compose)
 
