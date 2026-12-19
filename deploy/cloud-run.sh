@@ -13,6 +13,7 @@
 #   --max-instances 1   the budget and circuit breaker live in one process's memory
 #   --no-cpu-throttling the call log is written after the response; throttled CPU would starve it
 #   METRICS_ENABLED=false, DOCS_ENABLED=false  /metrics and the API docs have no authentication and the URL is public
+#   MONTHLY_INR         the PC sends its hosted calls here, so this one ceiling covers all hosted spend
 set -euo pipefail
 
 : "${GCP_PROJECT:?set GCP_PROJECT}"
@@ -22,6 +23,7 @@ REPO="${REPO:-tokengate}"
 DATABASE_URL_FILE="${DATABASE_URL_FILE:-$HOME/.tokengate/neon.url}"
 CLOUD_KEY_FILE="${CLOUD_KEY_FILE:-$HOME/.tokengate/cloud-key}"   # the key the PC uses at the cloud
 CLOUD_KEY_DAILY_INR="${CLOUD_KEY_DAILY_INR:-0.03}"               # small on purpose: raise it for real use
+CLOUD_MONTHLY_INR="${CLOUD_MONTHLY_INR:-1000}"                   # the one monthly ceiling on all hosted spend
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="$REGION-docker.pkg.dev/$GCP_PROJECT/$REPO/gateway:$(git -C "$ROOT" rev-parse --short HEAD)"
 g() { gcloud --project "$GCP_PROJECT" "$@"; }
@@ -65,7 +67,7 @@ done
 
 echo "== 5. Config (no secrets) from deploy/tokengate.env, hosted-only"
 ENVFILE="$(mktemp)"
-python3 - "$ROOT/deploy/tokengate.env" > "$ENVFILE" <<'PY'
+python3 - "$ROOT/deploy/tokengate.env" "$CLOUD_MONTHLY_INR" > "$ENVFILE" <<'PY'
 import json, sys
 env = {}
 for line in open(sys.argv[1]):
@@ -73,7 +75,8 @@ for line in open(sys.argv[1]):
     if line and not line.startswith("#"):
         k, _, v = line.partition("=")
         env[k] = v
-env.update({"TG_MODE": "hosted-only", "METRICS_ENABLED": "false", "DOCS_ENABLED": "false"})
+env.update({"TG_MODE": "hosted-only", "METRICS_ENABLED": "false", "DOCS_ENABLED": "false",
+            "MONTHLY_INR": sys.argv[2]})
 for k, v in env.items():  # YAML: a JSON string is a valid double-quoted scalar
     print(f"{k}: {json.dumps(v)}")
 PY

@@ -76,6 +76,14 @@ def test_the_deployed_claude_prices_follow_haiku_5_5_list_price(deployed):
     assert claude.price_out_inr_per_mtok == pytest.approx(5 * claude.price_in_inr_per_mtok)
 
 
+def test_the_cloud_run_script_sets_the_monthly_ceiling():
+    # The PC sends its hosted calls to the cloud gateway, so the cloud's MONTHLY_INR is the one
+    # ceiling on all hosted spend. A script can't be unit tested, so pin the lines.
+    script = (DEPLOY_ENV.parent / "cloud-run.sh").read_text()
+    assert 'CLOUD_MONTHLY_INR="${CLOUD_MONTHLY_INR:-1000}"' in script
+    assert '"MONTHLY_INR": sys.argv[2]' in script and '"$CLOUD_MONTHLY_INR" > "$ENVFILE"' in script
+
+
 def test_the_cloud_run_script_reads_its_secrets_from_the_tokengate_folder():
     # Secrets (database URL, the PC's cloud key) live outside every repo, in one private folder.
     script = (DEPLOY_ENV.parent / "cloud-run.sh").read_text()
