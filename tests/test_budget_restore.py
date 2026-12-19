@@ -8,9 +8,11 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from httpx import ASGITransport
 
 import app.main as main_module
+from app.calllog import COLUMNS
 from app.main import create_app
 from tests.conftest import KEY, FakeBackends, make_settings
 from tests.test_call_log import MemoryWriter
@@ -137,6 +139,7 @@ class Clock:
     """A settable 'now' for app.main and app.limits, which read datetime.now(UTC)."""
 
     def __init__(self, monkeypatch, start):
+        import app.calllog as calllog_module
         import app.limits as limits_module
         self.now = start
         clock = self
@@ -148,6 +151,7 @@ class Clock:
 
         monkeypatch.setattr(main_module, "datetime", Fixed)
         monkeypatch.setattr(limits_module, "datetime", Fixed)
+        monkeypatch.setattr(calllog_module, "datetime", Fixed)  # the call log's row timestamps
 
 
 async def test_a_restore_that_returns_after_midnight_does_not_charge_yesterday(monkeypatch):
@@ -253,3 +257,119 @@ async def test_a_local_only_call_does_not_wait_for_the_restore(monkeypatch):
         r = await gw.post(max_tokens=5)
         assert r.status_code == 200 and time.monotonic() - started < 1.0
         assert not gw.app.state.budget_restored.is_set()
+
+
+# ---- the shared monthly ceiling ------------------------------------------------------
+
+class MonthWriter(SpendWriter):
+    """SpendWriter with the month query, which can fail on its own. Same rule as Postgres:
+    rows a hosted backend answered, since the start of the month. Stores every column."""
+
+    def __init__(self):
+        super().__init__()
+        self.month_down = False
+
+    async def write(self, rows):
+        self.rows.extend(dict(zip(COLUMNS, row, strict=True)) for row in rows)
+
+    async def hosted_spend_since(self, since):
+        if self.down or self.month_down:
+            raise ConnectionError("database down")
+        return sum(row.get("cost_inr") or 0.0 for row in self.rows
+                   if row.get("route_used") == "hosted" and row["ts"] >= since)
+
+
+def _spend(ts, cost, route_used="hosted"):
+    return {"ts": ts, "key": "other", "cost_inr": cost, "route_used": route_used}
+
+
+async def test_the_month_spend_so_far_is_restored_from_the_call_log(monkeypatch):
+    Clock(monkeypatch, datetime(2026, 12, 17, 10, 0, tzinfo=UTC))
+    writer = MonthWriter()
+    writer.rows += [
+        _spend(datetime(2026, 12, 3, 12, 0, tzinfo=UTC), 12.0),
+        _spend(datetime(2026, 11, 30, 23, 0, tzinfo=UTC), 100.0),  # last month
+        _spend(datetime(2026, 12, 5, 12, 0, tzinfo=UTC), 50.0, route_used="local"),  # priced local
+        _spend(datetime(2026, 12, 2, 9, 0, tzinfo=UTC), 2.0),
+    ]
+    async with Gateway(writer, {"a": 200}, daily_inr=1000, monthly_inr=20) as gw:
+        await gw.restored()
+        assert gw.app.state.monthly_budget.used() == 14.0
+        assert (await gw.post(max_tokens=5)).status_code == 200  # holds 6 of the 6 left, costs 8
+        r = await gw.post(max_tokens=5)
+        assert r.status_code == 429 and r.json()["error"]["scope"] == "monthly"
+        assert gw.fake.calls == ["a.test"]
+
+
+async def test_hosted_calls_stay_refused_until_both_restores_have_worked(monkeypatch):
+    monkeypatch.setattr(main_module, "RESTORE_RETRY_S", 0.01)
+    writer = MonthWriter()
+    writer.rows.append({"ts": datetime.now(UTC), "key": "demo", "cost_inr": 12.0, "route_used": "hosted"})
+    writer.month_down = True  # today's spend reads fine, the month's doesn't
+    async with Gateway(writer, {"a": 200}, daily_inr=20, monthly_inr=1000) as gw:
+        r = await gw.post(max_tokens=5)
+        assert r.status_code == 429 and "restored" in r.json()["error"]["message"]
+        assert gw.fake.calls == [] and not gw.app.state.budget_restored.is_set()
+        writer.month_down = False
+        await gw.restored()
+        assert gw.app.state.monthly_budget.used() == 12.0
+        # Today's 12 counted once despite the retries: 8 left, the hold of 6 fits once.
+        assert (await gw.post(max_tokens=5)).status_code == 200
+        r = await gw.post(max_tokens=5)
+        assert r.status_code == 429 and r.json()["error"]["scope"] == "daily"
+
+
+async def test_without_a_call_log_the_month_starts_at_zero():
+    async with Gateway(None, {"a": 200}, daily_inr=1000, monthly_inr=10) as gw:
+        assert gw.app.state.budget_restored.is_set()
+        assert gw.app.state.monthly_budget.used() == 0.0
+        assert (await gw.post(max_tokens=5)).status_code == 200
+        r = await gw.post(max_tokens=5)
+        assert r.status_code == 429 and r.json()["error"]["scope"] == "monthly"
+
+
+async def test_priced_local_calls_do_not_count_against_the_month_after_a_restart():
+    writer = MonthWriter()
+    behaviours = {"l": 200, "a": 200}
+    async with Gateway(writer, behaviours, kinds={"l": "local"}, daily_inr=1000, monthly_inr=10) as gw:
+        await gw.restored()
+        for _ in range(3):
+            r = await gw.post(max_tokens=5)
+            assert r.status_code == 200 and r.headers["X-TokenGate-Backend"] == "l"
+    async with Gateway(writer, behaviours, kinds={"l": "local"}, daily_inr=1000, monthly_inr=10) as gw:
+        await gw.restored()
+        assert gw.app.state.monthly_budget.used() == 0.0
+        r = await gw.client.post("/v1/chat/completions", json={"messages": MSG, "max_tokens": 5},
+                                 headers={**AUTH, "X-TG-Route": "hosted"})
+        assert r.status_code == 200 and r.headers["X-TokenGate-Backend"] == "a"
+
+
+def test_a_monthly_ceiling_needs_a_call_log_that_can_read_hosted_spend():
+    # No silent fallback to a query that counts local spend: refuse to start instead.
+    with pytest.raises(TypeError, match="hosted_spend_since"):
+        create_app(make_settings(names=("a",), monthly_inr=10), call_log_writer=MemoryWriter())
+
+
+async def test_a_call_that_waited_across_the_month_boundary_counts_after_a_restart(monkeypatch):
+    # A call arrives on 30 November, waits for the restore and is held and finished on
+    # 1 December: live and after a restart it counts in December.
+    monkeypatch.setattr(main_module, "RESTORE_WAIT_S", 5.0)
+    clock = Clock(monkeypatch, datetime(2026, 11, 30, 23, 59, 59, 900000, tzinfo=UTC))
+
+    class Slow(MonthWriter):
+        async def spent_today(self, since):
+            await asyncio.sleep(0.3)
+            clock.now = datetime(2026, 12, 1, 0, 0, 0, 100000, tzinfo=UTC)  # midnight passed meanwhile
+            return await super().spent_today(since)
+
+    writer = Slow()
+    async with Gateway(writer, {"a": 200}, daily_inr=1000, monthly_inr=10) as gw:
+        r = await gw.post(max_tokens=5)
+        assert r.status_code == 200
+        assert gw.app.state.monthly_budget.used() == 8.0
+    async with Gateway(writer, {"a": 200}, daily_inr=1000, monthly_inr=10) as gw:
+        await gw.restored()
+        assert gw.app.state.monthly_budget.used() == 8.0
+        r = await gw.post(max_tokens=5)
+        assert r.status_code == 429 and r.json()["error"]["scope"] == "monthly"
+        assert gw.fake.calls == []

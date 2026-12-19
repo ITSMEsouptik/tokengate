@@ -43,6 +43,9 @@ TRUSTED_PROXY_HOPS: number of reverse proxies we run in front of the app (defaul
   Decides how much of X-Forwarded-For to believe; see client_ip() in main.py.
 
 DEFAULT_MAX_TOKENS: completion cap sent upstream when the client sends none (default 1024).
+
+MONTHLY_INR: one ceiling on hosted spend per UTC calendar month, shared by every key, on
+  top of each key's daily_inr (default 0: no ceiling). Local calls never count.
 """
 from __future__ import annotations
 
@@ -111,9 +114,17 @@ class Settings:
     metrics_enabled: bool = True
     # /docs, /redoc and /openapi.json need no key: off for a gateway on a public URL (DOCS_ENABLED=false).
     docs_enabled: bool = True
+    # Hosted spend per UTC calendar month, all keys together. 0: no ceiling.
+    monthly_inr: float = 0.0
 
     def __post_init__(self) -> None:
         # Checked here, not per request, so a bad config stops the gateway at startup.
+        try:
+            monthly = float(self.monthly_inr)
+        except (TypeError, ValueError):
+            raise ValueError(f"MONTHLY_INR must be a number of INR, not {self.monthly_inr!r}") from None
+        if not _finite_non_negative(monthly):
+            raise ValueError("MONTHLY_INR must be a finite number, 0 or more (0: no ceiling)")
         names = [b.name for b in self.backends]
         if len(set(names)) != len(names):
             raise ValueError(f"duplicate backend names in BACKENDS: {names}")
@@ -242,6 +253,21 @@ def _finite_non_negative(value: float) -> bool:
     return math.isfinite(value) and value >= 0
 
 
+def _env_inr(name: str) -> float:
+    """An INR amount from the environment; unset or empty is 0 (no ceiling)."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return 0.0
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number of INR, not {raw!r}") from None
+    if not _finite_non_negative(value):
+        # -5 would act as 0, NaN would fail every check, Infinity is no cap at all.
+        raise ValueError(f"{name} must be a finite number, 0 or more (0: no ceiling)")
+    return value
+
+
 def _parse_prices(item: dict) -> dict:
     names = ("price_in_inr_per_mtok", "price_out_inr_per_mtok")
     if item.get("kind") == "hosted" and any(n not in item for n in names):
@@ -311,4 +337,5 @@ def load_settings() -> Settings:
         call_log_queue=int(os.environ.get("CALL_LOG_QUEUE", "1000")),
         metrics_enabled=_env_flag("METRICS_ENABLED", True),
         docs_enabled=_env_flag("DOCS_ENABLED", True),
+        monthly_inr=_env_inr("MONTHLY_INR"),
     )

@@ -77,6 +77,8 @@ class Writer(Protocol):
 
     async def spent_today(self, since: datetime) -> dict[str, float]: ...
 
+    async def hosted_spend_since(self, since: datetime) -> float: ...
+
     async def close(self) -> None: ...
 
 
@@ -142,6 +144,15 @@ class PostgresWriter:
             "SELECT key, sum(cost_inr) AS spent FROM call_log "
             "WHERE ts >= $1 AND key IS NOT NULL GROUP BY key", since))
         return {r["key"]: r["spent"] for r in rows}
+
+    async def hosted_spend_since(self, since: datetime) -> float:
+        """INR spent on hosted backends by every key together since `since` (the 1st of
+        the month, 00:00 UTC): rebuilds the shared monthly total at startup. Only rows a
+        hosted backend answered: a local backend with a price never counts."""
+        value = await self._run(lambda pool: pool.fetchval(
+            "SELECT coalesce(sum(cost_inr), 0) FROM call_log "
+            "WHERE ts >= $1 AND route_used = 'hosted'", since))
+        return float(value or 0.0)
 
     async def close(self) -> None:
         if self.pool is not None:
